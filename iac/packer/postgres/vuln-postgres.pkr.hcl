@@ -21,18 +21,32 @@ variable "base_image" {
   description = "Base qcow2 to derive from. Empty locates the default base artifact."
 }
 
+// Not marked sensitive on purpose: packer redacts every occurrence of a
+// sensitive value from its output, and these words collide with paths,
+// build names and package names. They are documented honeypot
+// credentials, not secrets.
 variable "build_password" {
   type        = string
   default     = "providence"
-  sensitive   = true
   description = "Root password of the base image, used to log in during the build."
 }
 
 variable "postgres_password" {
   type        = string
   default     = "postgres"
-  sensitive   = true
   description = "Guessable password for the postgres superuser."
+}
+
+variable "postgres_md5_user" {
+  type        = string
+  default     = "admin"
+  description = "Extra superuser whose password is stored as md5, for md5-only clients."
+}
+
+variable "postgres_md5_password" {
+  type        = string
+  default     = "admin"
+  description = "Guessable password for the md5 superuser."
 }
 
 variable "image_name" {
@@ -115,12 +129,26 @@ build {
       "su postgres -c \"psql -c \\\"ALTER SYSTEM SET listen_addresses = '*';\\\"\"",
       "su postgres -c \"psql -c \\\"ALTER USER postgres PASSWORD '${var.postgres_password}';\\\"\"",
 
-      // Accept md5 auth from any address. hba_file is queried so the path stays
-      // version independent.
+      // PostgreSQL stores passwords as scram-sha-256 by default since 14, so the
+      // superuser above is a SCRAM one. Add a second superuser stored as md5 as
+      // well, otherwise a scanner that only speaks md5 cannot get in at all.
+      "su postgres -c \"psql -c \\\"ALTER SYSTEM SET password_encryption = 'md5';\\\" -c 'SELECT pg_reload_conf()'\"",
+      "su postgres -c \"psql -c \\\"CREATE ROLE ${var.postgres_md5_user} LOGIN SUPERUSER PASSWORD '${var.postgres_md5_password}';\\\"\"",
+      "su postgres -c \"psql -c \\\"ALTER SYSTEM SET password_encryption = 'scram-sha-256';\\\" -c 'SELECT pg_reload_conf()'\"",
+
+      // One md5 line serves both: the server negotiates SCRAM by itself when the
+      // stored verifier is SCRAM. hba_file is queried so the path stays version
+      // independent.
       "HBA=$(su postgres -c \"psql -tAc 'SHOW hba_file'\"); echo 'host all all 0.0.0.0/0 md5' >> \"$HBA\"",
 
       "rc-service postgresql stop",
       "rc-update add postgresql default",
+
+      // The database is the bait here, so do not leave the inherited SSH way in.
+      // The root password stays, reachable from the serial console for debugging.
+      "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config",
+      "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config",
+
       "rm -rf /var/cache/apk/*",
     ]
   }
