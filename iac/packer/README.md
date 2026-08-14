@@ -124,6 +124,26 @@ Deliberate weaknesses:
 
 Override the baked password with `-var weak_root_password=...`.
 
+### postgres
+
+A deliberately exposed PostgreSQL honeypot derived from `base`. Do not expose it
+anywhere but an isolated honeypot network.
+
+| | |
+|---|---|
+| Template | `postgres/vuln-postgres.pkr.hcl` |
+| Artifact | `build/postgres/vuln-postgres.qcow2` |
+| Derives from | `build/base/alpine-base.qcow2` |
+| Service | PostgreSQL 18 on `0.0.0.0:5432` |
+
+Deliberate weaknesses:
+
+- `listen_addresses = '*'`, reachable from any interface;
+- `postgres` superuser given a guessable password (`postgres` by default);
+- `pg_hba.conf` accepts `md5` auth from `0.0.0.0/0`.
+
+Override the password with `-var postgres_password=...`.
+
 ## Adding a derived image
 
 Create a directory next to `base/` holding a `*.pkr.hcl` template. It is picked
