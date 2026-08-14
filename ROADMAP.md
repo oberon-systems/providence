@@ -3,7 +3,7 @@
 ## Phase 1: Infrastructure & Honeypot Core (IaC)
 
 - [ ] **Packer & Base Image**
-  - [ ] Write HCL2 script for Alpine Linux base image (`golden_image.qcow2`).
+  - [x] Write HCL2 script for Alpine Linux base image (`golden_image.qcow2`).
   - [ ] Configure vulnerable SSH, Redis, and PostgreSQL instances.
   - [ ] Verify automated image build pipeline.
 - [ ] **QEMU & OverlayFS Orchestration**
