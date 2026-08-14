@@ -85,6 +85,15 @@ build {
       // Python is what the Ansible roles from DESIGN.md section 4 will need.
       "apk add --no-cache python3",
       "rc-update add sshd default",
+
+      // The image is headless, so without a serial console the only way to see
+      // a guest that fails to reach sshd is a VNC window. Put the kernel on
+      // ttyS0 and run a getty there, which is what `make packer run-<image>`
+      // attaches to.
+      "sed -i 's|^default_kernel_opts=\"\\(.*\\)\"|default_kernel_opts=\"\\1 console=ttyS0,115200\"|' /etc/update-extlinux.conf",
+      "update-extlinux",
+      "sed -i 's|^#ttyS0|ttyS0|' /etc/inittab",
+
       // Leave no build fingerprints for derived images to inherit.
       "rm -rf /var/cache/apk/*",
     ]

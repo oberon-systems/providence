@@ -5,9 +5,15 @@
 # back to whatever is on PATH.
 
 PACKER ?= packer
+QEMU ?= qemu-system-x86_64
 
 REPO_ROOT := $(abspath $(CURDIR)/../..)
 OUTPUT_ROOT ?= $(REPO_ROOT)/build
+
+# Settings for `run-<image>` only; they have nothing to do with the built image.
+RUN_MEMORY ?= 512
+RUN_CPUS ?= 2
+RUN_SSH_PORT ?= 2222
 
 # Every directory holding a template is an image, so a derived image only has
 # to be dropped in next to base/ to gain its own build-/rebuild- targets.
@@ -23,6 +29,7 @@ help:
 	@echo "Targets:"
 	@echo "  build-<image>    Build one image, for example build-base"
 	@echo "  rebuild-<image>  Discard the artifact and plugins, then build"
+	@echo "  run-<image>      Boot a throwaway copy to look inside it"
 	@echo "  build-all        Build every image"
 	@echo "  rebuild-all      Rebuild every image from scratch"
 	@echo "  validate         Initialise the plugins and validate every template"
@@ -69,6 +76,24 @@ rebuild-%:
 	cd $* && $(PACKER) init -upgrade .
 	cd $* && $(PACKER) build -force \
 		-var 'output_directory=$(OUTPUT_ROOT)/$*' .
+
+# snapshot=on keeps every write in a throwaway overlay, so poking around inside
+# a guest can never modify the artifact that was just built.
+run-%:
+	$(call check_image,$*)
+	@image=$$(ls $(OUTPUT_ROOT)/$*/*.qcow2 2> /dev/null | head -1); \
+	if [ -z "$$image" ]; then \
+		echo "no image in $(OUTPUT_ROOT)/$*, run 'make build-$*' first" >&2; \
+		exit 1; \
+	fi; \
+	echo "==> $$image"; \
+	echo "==> console on this terminal, quit with Ctrl-a x"; \
+	echo "==> ssh root@localhost -p $(RUN_SSH_PORT)"; \
+	$(QEMU) -enable-kvm -m $(RUN_MEMORY) -smp $(RUN_CPUS) \
+		-drive file="$$image",if=virtio,snapshot=on \
+		-netdev user,id=net0,hostfwd=tcp::$(RUN_SSH_PORT)-:22 \
+		-device virtio-net,netdev=net0 \
+		-nographic
 
 validate:
 	@for image in $(IMAGES); do \
