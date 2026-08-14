@@ -78,6 +78,18 @@ build {
   name    = "base"
   sources = ["source.qemu.alpine"]
 
+  // The guest names itself on every boot; see the script for why the name is
+  // not baked into the image.
+  provisioner "file" {
+    source      = "${path.root}/files/hostname-randomize"
+    destination = "/etc/init.d/hostname-randomize"
+  }
+
+  provisioner "file" {
+    source      = "${path.root}/files/hostname-randomize.conf"
+    destination = "/etc/conf.d/hostname-randomize"
+  }
+
   provisioner "shell" {
     inline = [
       "apk update",
@@ -88,11 +100,19 @@ build {
 
       // The image is headless, so without a serial console the only way to see
       // a guest that fails to reach sshd is a VNC window. Put the kernel on
-      // ttyS0 and run a getty there, which is what `make packer run-<image>`
-      // attaches to.
+      // ttyS0, which is what `make packer run-<image>` attaches to.
+      //
+      // Only the kernel needs changing: alpine-virt already ships an active
+      // getty on ttyS0 at this speed. Uncommenting the second, dormant ttyS0
+      // line in /etc/inittab gave two gettys respawning on one device, which
+      // split typed input between them and made every console login fail.
       "sed -i 's|^default_kernel_opts=\"\\(.*\\)\"|default_kernel_opts=\"\\1 console=ttyS0,115200\"|' /etc/update-extlinux.conf",
       "update-extlinux",
-      "sed -i 's|^#ttyS0|ttyS0|' /etc/inittab",
+      "test \"$(grep -c '^ttyS0::' /etc/inittab)\" -eq 1",
+
+      // Runs in the boot runlevel, before the hostname service and the network.
+      "chmod +x /etc/init.d/hostname-randomize",
+      "rc-update add hostname-randomize boot",
 
       // Leave no build fingerprints for derived images to inherit.
       "rm -rf /var/cache/apk/*",

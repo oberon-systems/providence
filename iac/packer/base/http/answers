@@ -4,7 +4,9 @@
 # prompt that the boot_command has no way to satisfy.
 
 KEYMAPOPTS="us us"
-HOSTNAMEOPTS="providence-base"
+# Placeholder only: hostname-randomize replaces this on the first boot. It still
+# must not name the project, since it is what sits on disk until then.
+HOSTNAMEOPTS="localhost"
 DEVDOPTS=mdev
 
 INTERFACESOPTS="auto lo

@@ -46,10 +46,13 @@ variable "cpus" {
   description = "Guest CPU count during the build only."
 }
 
+// Not marked sensitive on purpose: packer redacts every occurrence of a
+// sensitive value from its output, and "providence" is also the repository
+// directory name, which turned every path in the build log into <sensitive>.
+// This is a documented honeypot credential, not a secret.
 variable "root_password" {
   type        = string
   default     = "providence"
-  sensitive   = true
   description = "Root password baked into the image so packer and derived builds can log in."
 }
 

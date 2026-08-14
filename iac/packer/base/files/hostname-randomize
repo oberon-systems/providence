@@ -1,0 +1,78 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh
+# shellcheck disable=SC2034  # openrc reads $description itself
+# shellcheck disable=SC3043  # busybox ash, which runs this, does have `local`
+# shellcheck disable=SC2154  # $hostname_* come from /etc/conf.d, sourced by openrc
+#
+# Generate a fresh hostname on every boot.
+#
+# Honeypot guests are ephemeral and are rebuilt constantly, so a name baked into
+# the image would be identical across every VM and would follow the image around
+# forever. Worse, a name derived from the service is a giveaway: a box announcing
+# itself as the thing it is pretending to be tells an intruder it is a trap.
+#
+# The pieces come from /etc/conf.d/hostname-randomize.
+
+description="Generate a plausible random hostname"
+
+depend() {
+	need localmount
+	before hostname net
+}
+
+# Random integer in [0, $1).
+random_int() {
+	local value
+	value=$(od -An -N2 -tu2 < /dev/urandom | tr -d ' ')
+	echo $(( value % $1 ))
+}
+
+# Pick one of the words passed as arguments.
+random_word() {
+	local index
+	index=$(random_int $#)
+	shift "$index"
+	echo "$1"
+}
+
+# $1 random lowercase letters.
+random_letters() {
+	local out='' i=0 letters=abcdefghijklmnopqrstuvwxyz
+	while [ "$i" -lt "$1" ]; do
+		out="$out$(echo "$letters" | cut -c "$(( $(random_int 26) + 1 ))")"
+		i=$(( i + 1 ))
+	done
+	echo "$out"
+}
+
+start() {
+	local app provider location num domain short fqdn
+
+	# Unquoted on purpose: each setting is a word list that must be split.
+	# shellcheck disable=SC2086
+	app=$(random_word $hostname_apps)
+	# shellcheck disable=SC2086
+	location=$(random_word $hostname_locations)
+	# shellcheck disable=SC2086
+	domain=$(random_word $hostname_domains)
+
+	provider=$(random_letters 2)
+	num=$(printf '%02d' "$(( $(random_int 99) + 1 ))")
+
+	short="$app-$provider-$location-$num"
+	fqdn="$short.$domain"
+
+	ebegin "Setting hostname to $fqdn"
+
+	echo "$short" > /etc/hostname
+	hostname "$short"
+
+	# Rewritten whole rather than patched, so the file can never keep a stale
+	# name from a previous boot or from whatever the image was built as.
+	cat > /etc/hosts <<-EOF
+		127.0.0.1	$fqdn $short localhost.localdomain localhost
+		::1	$fqdn $short localhost localhost.localdomain
+	EOF
+
+	eend $?
+}
