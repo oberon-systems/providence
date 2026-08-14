@@ -1,0 +1,13 @@
+commitizen:
+  name: wyld_cz
+  version: 0.1.0
+  tag_format: v$version
+  update_changelog_on_bump: true
+  allowed_prefixes:
+    - Merge
+    - Revert
+    - Pull request
+    - fixup!
+    - squash!
+    - amend!
+    - 'bump:'

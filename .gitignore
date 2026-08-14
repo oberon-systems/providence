@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+.venv/
+venv/
+ENV/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# QEMU / Virtualization
+*.qcow2
+*.img
+*.nbd
+overlay.qcow2
+
+# PCAP / Artifacts
+*.pcap
+samples/
+pcaps/
+
+# Temporary / Logs
+*.log
+tmp/
+.pytest_cache/
+.ruff_cache/
+.ansible-lint/
