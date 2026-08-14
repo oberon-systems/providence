@@ -22,10 +22,13 @@ variable "base_image" {
   description = "Base qcow2 to derive from. Empty locates the default base artifact."
 }
 
+// Not marked sensitive on purpose: packer redacts every occurrence of a
+// sensitive value from its output, and these words collide with paths,
+// build names and package names. They are documented honeypot
+// credentials, not secrets.
 variable "build_password" {
   type        = string
   default     = "providence"
-  sensitive   = true
   description = "Root password of the base image, used to log in during the build."
 }
 
@@ -108,7 +111,20 @@ build {
       "sed -i 's/^bind .*/bind 0.0.0.0/' /etc/redis.conf",
       "sed -i 's/^protected-mode yes/protected-mode no/' /etc/redis.conf",
 
+      // Run the daemon as root. The whole point of this bait is the CONFIG SET
+      // trick that writes authorized_keys or a cron entry, and as the packaged
+      // redis user those writes fail on permissions before they reveal anything.
+      // /etc/init.d/redis derives command_user from these two variables.
+      "printf 'REDIS_USER=root\\nREDIS_GROUP=root\\n' > /etc/conf.d/redis",
+      "chown root:root /var/lib/redis",
+
       "rc-update add redis default",
+
+      // Redis is the bait here, so do not leave the inherited SSH way in. The
+      // root password stays, reachable from the serial console for debugging.
+      "sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config",
+      "sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config",
+
       "rm -rf /var/cache/apk/*",
     ]
   }
