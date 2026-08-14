@@ -34,7 +34,18 @@ SHELL := /bin/bash
 
 .DEFAULT_GOAL := help
 
-.PHONY: help init shell lint check require-venv require-packer
+PACKER_DIR := iac/packer
+
+# `make packer <target>` reads as a subcommand, but make sees two goals. Absorb
+# everything after `packer` into do-nothing rules so only the delegation runs.
+# Root target names are left alone, otherwise make warns about the override.
+ROOT_GOALS := help init shell lint check packer
+ifeq (packer,$(firstword $(MAKECMDGOALS)))
+SUBARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
+$(eval $(filter-out $(ROOT_GOALS),$(SUBARGS)):;@:)
+endif
+
+.PHONY: help init shell lint check packer require-venv require-packer
 
 help:  ## Show the current version and the available targets
 	@echo "$(PROJECT) $(VERSION)"
@@ -42,6 +53,11 @@ help:  ## Show the current version and the available targets
 	@echo "Targets:"
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' \
 		$(MAKEFILE_LIST)
+	@echo
+	@echo "  packer <target>"
+	@echo
+	@$(MAKE) --no-print-directory -C $(PACKER_DIR) help | sed 's/^\(.\)/      \1/'
+	@echo
 
 init: require-packer  ## Create the virtualenv and install the pre-commit hooks
 	python3 -m venv --prompt $(PROJECT) $(VENV)
@@ -62,6 +78,11 @@ lint: require-venv require-packer  ## Run the pre-commit hooks over every file
 	PATH="$(PACKER_BIN_DIR):$$PATH" $(VENV)/bin/pre-commit run --all-files
 
 check: lint  ## Alias for lint
+
+# iac/packer/Makefile owns the image list, so everything image-shaped is passed
+# straight through: `make packer build-all`, `make packer clean`, `make packer`.
+packer: require-packer
+	@$(MAKE) --no-print-directory -C $(PACKER_DIR) PACKER='$(PACKER)' $(SUBARGS)
 
 require-venv:
 	@test -x $(PYTHON) || { \
