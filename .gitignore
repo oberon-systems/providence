@@ -26,6 +26,9 @@ wheels/
 venv/
 ENV/
 
+# Pinned tool binaries and packer plugins installed into the repo
+.tools/
+
 # IDEs
 .vscode/
 .idea/

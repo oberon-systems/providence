@@ -30,3 +30,10 @@ repos:
     rev: v0.44.0
     hooks:
       - id: markdownlint
+
+  - repo: https://github.com/cisagov/pre-commit-packer
+    rev: v0.3.1
+    hooks:
+      - id: packer_fmt
+        args: [-check, -diff]
+      - id: packer_validate
