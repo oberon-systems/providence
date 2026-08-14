@@ -104,6 +104,26 @@ The serial console is not cosmetic. The image is headless, and syslinux writes
 to VGA only, so a guest that fails to reach `sshd` would otherwise leave nothing
 to look at.
 
+### ssh
+
+A deliberately weak SSH honeypot derived from `base`. It exists to be brute
+forced, so its payload can be captured host-side. Do not expose it anywhere but
+an isolated honeypot network.
+
+| | |
+|---|---|
+| Template | `ssh/vuln-ssh.pkr.hcl` |
+| Artifact | `build/ssh/vuln-ssh.qcow2` |
+| Derives from | `build/base/alpine-base.qcow2` |
+
+Deliberate weaknesses:
+
+- `root` password reset to a guessable value (`root` by default), password root
+  login left on;
+- common bait accounts `admin:admin` and `test:test`.
+
+Override the baked password with `-var weak_root_password=...`.
+
 ## Adding a derived image
 
 Create a directory next to `base/` holding a `*.pkr.hcl` template. It is picked
