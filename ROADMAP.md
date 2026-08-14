@@ -2,10 +2,10 @@
 
 ## Phase 1: Infrastructure & Honeypot Core (IaC)
 
-- [ ] **Packer & Base Image**
+- [x] **Packer & Base Image**
   - [x] Write HCL2 script for Alpine Linux base image (`golden_image.qcow2`).
-  - [ ] Configure vulnerable SSH, Redis, and PostgreSQL instances.
-  - [ ] Verify automated image build pipeline.
+  - [x] Configure vulnerable SSH, Redis, and PostgreSQL instances.
+  - [x] Verify automated image build pipeline.
 - [ ] **QEMU & OverlayFS Orchestration**
   - [ ] Write overlay creation bash script (`qemu-img create -f qcow2 -b ...`).
   - [ ] Implement QEMU launcher with port forwarding and `tcpdump` sniffer.
@@ -15,7 +15,7 @@
   - [ ] Write Python artifact extractor using `qemu-nbd` for offline inspection.
   - [ ] Implement event publisher to push ELF/PE samples and PCAPs into tube `raw_samples`.
 - [ ] **Code Quality & Ansible**
-  - [ ] Configure root `.pre-commit-config.yaml` (`ruff`, `ansible-lint`, `shellcheck`).
+  - [x] Configure root `.pre-commit-config.yaml` (`ruff`, `ansible-lint`, `shellcheck`).
   - [ ] Write Ansible roles to automate Phase 1 deployment on a clean Linux host.
 
 ---
