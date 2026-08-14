@@ -23,7 +23,13 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 * **AI Engine**: Python, CrewAI, LangChain.
 * **Storage**: PostgreSQL, Qdrant.
 * **Web**: FastAPI, React, Next.js.
-* **Quality**: pre-commit (`ruff`, `ansible-lint`, `shellcheck`).
+* **Quality**: pre-commit (`ruff`, `ansible-lint`, `shellcheck`, `markdownlint`, `packer`).
+
+## Repository Layout
+
+* `iac/packer/` — VM image templates, see [iac/packer/README.md](iac/packer/README.md).
+* `iac/ansible/` — roles that deploy the pipeline onto a host.
+* `services/honeypot/`, `services/workers/`, `services/api/` — the Python services.
 
 ## Development Environment Setup
 
@@ -31,21 +37,42 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 
 * Python 3.10+
 * `make`
+* KVM (`/dev/kvm` writable) and `qemu-system-x86_64`, to build and run VM images
+
+Packer is not a prerequisite. It is pinned to one version, and `make` installs
+that version into `.tools/` when the system one differs, so every machine lints
+and builds with the same binary.
 
 ### Initialization
 
-To set up the development environment, including the virtual environment and pre-commit hooks, run:
+To set up the virtual environment and install the pre-commit hooks, run:
 
 ```bash
 make init
 ```
 
-### Committing Changes
+Run `make` with no target at any point to list everything available.
 
-This project uses the `wyld-cz` commit convention. To commit changes, use:
+### Everyday Targets
 
 ```bash
-source .venv/bin/activate
+make shell         # subshell with the virtualenv and the pinned packer active
+make lint          # run every pre-commit hook over every file
+make packer        # VM image builds, see iac/packer/README.md
+```
+
+`make shell` is the intended way to work: it activates the virtualenv, shows the
+project name in the prompt, and puts the pinned packer ahead of any system
+install. That last part matters, because the git pre-commit hook does not go
+through `make lint` and would otherwise use whatever packer is on `PATH`.
+
+### Committing Changes
+
+This project uses the `wyld-cz` commit convention, which is
+`[type][scope]: subject` with a four-space-indented body:
+
+```bash
+make shell
 cz commit
 ```
 
