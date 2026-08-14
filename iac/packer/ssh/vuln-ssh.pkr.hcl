@@ -22,17 +22,19 @@ variable "base_image" {
   description = "Base qcow2 to derive from. Empty locates the default base artifact."
 }
 
+// Not marked sensitive on purpose: packer redacts every occurrence of a
+// sensitive value from its output, and these words collide with paths,
+// build names and package names. They are documented honeypot
+// credentials, not secrets.
 variable "build_password" {
   type        = string
   default     = "providence"
-  sensitive   = true
   description = "Root password of the base image, used to log in during the build."
 }
 
 variable "weak_root_password" {
   type        = string
   default     = "root"
-  sensitive   = true
   description = "Guessable root password baked into the honeypot."
 }
 
