@@ -144,6 +144,26 @@ Deliberate weaknesses:
 
 Override the password with `-var postgres_password=...`.
 
+### redis
+
+A deliberately exposed Redis honeypot derived from `base`. This is the classic
+unauthenticated Redis that lets an attacker rewrite keys and, through
+`CONFIG SET`, write files to disk. Do not expose it anywhere but an isolated
+honeypot network.
+
+| | |
+|---|---|
+| Template | `redis/vuln-redis.pkr.hcl` |
+| Artifact | `build/redis/vuln-redis.qcow2` |
+| Derives from | `build/base/alpine-base.qcow2` |
+| Service | Redis on `0.0.0.0:6379` |
+
+Deliberate weaknesses:
+
+- `bind 0.0.0.0`, reachable from any interface;
+- `protected-mode no`;
+- no `requirepass`, so access is unauthenticated.
+
 ## Adding a derived image
 
 Create a directory next to `base/` holding a `*.pkr.hcl` template. It is picked
