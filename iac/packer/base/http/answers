@@ -1,0 +1,37 @@
+# setup-alpine answer file for the Providence base image.
+# Consumed non-interactively via `setup-alpine -e -f http://<packer>/answers`.
+# Every setup-* step must be answered here, otherwise the installer blocks on a
+# prompt that the boot_command has no way to satisfy.
+
+KEYMAPOPTS="us us"
+HOSTNAMEOPTS="providence-base"
+DEVDOPTS=mdev
+
+INTERFACESOPTS="auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+"
+
+DNSOPTS="-n 1.1.1.1 8.8.8.8"
+TIMEZONEOPTS="UTC"
+PROXYOPTS=none
+APKREPOSOPTS="-1"
+NTPOPTS="-c busybox"
+
+# -u unlocks the account so setup-user never prompts, -k none skips the ssh key.
+USEROPTS="-a -u -k none -g audio,input,video,netdev providence"
+
+SSHDOPTS=openssh
+LBUOPTS=none
+APKCACHEOPTS=none
+DISKOPTS="-m sys /dev/vda"
+
+# setup-disk reads these from the environment, so they have to be exported.
+# ERASE_DISKS must repeat the full device path or setup-disk asks to confirm.
+export ERASE_DISKS="/dev/vda"
+
+# A 0M partition is skipped entirely, which keeps the layout predictable:
+# /dev/vda1 is /boot and /dev/vda2 is the root the boot_command mounts.
+export SWAP_SIZE=0
