@@ -15,3 +15,12 @@
 *.yml
 *.md
 Makefile
+
+# The honeypot orchestration. Its scripts live in bin/ without extensions, the
+# way anything on a PATH does, so *.sh does not reach them and they have to be
+# named by path. The unit files and the shell-sourced configs carry as much of
+# the operational design as the scripts do.
+services/honeypot/bin/*
+*.service
+*.timer
+*.conf

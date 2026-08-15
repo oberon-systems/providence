@@ -1,0 +1,61 @@
+[Unit]
+Description=Providence honeypot guest (%i)
+Documentation=file:/usr/local/lib/providence/README.md
+
+# The bridge, the ruleset and DHCP must all exist before a guest can be given a
+# tap. Requires rather than Wants: a guest on a bridge with no egress filter is
+# precisely the situation this design exists to prevent.
+Requires=providence-net.service
+After=providence-net.service
+
+[Service]
+Type=simple
+
+# QEMU runs unprivileged. The two phases that cannot are marked with '+', which
+# runs them as root regardless of User=, so the emulator itself never holds a
+# capability. prepare cuts the overlay, attaches the tap and starts the capture;
+# teardown stops the capture, drops the tap and hands the evidence to the spool.
+User=providence
+Group=providence
+ExecStartPre=+/usr/local/lib/providence/bin/providence-vm prepare %i
+ExecStart=/usr/local/lib/providence/bin/providence-vm run %i
+ExecStopPost=+/usr/local/lib/providence/bin/providence-vm teardown %i
+
+# The handoff lives in ExecStopPost, which runs after the main process is gone,
+# rather than in a trap inside the script -- SIGKILL skips traps, and the one
+# case where the evidence matters most is the guest that had to be killed.
+# TimeoutStopSec has to outlast that handoff, or systemd kills the handoff too.
+TimeoutStopSec=120
+
+# QEMU exits at its own level on SIGTERM, flushing the image and telling the
+# guest nothing. Stated rather than left to the default because it is a design
+# decision: an ACPI powerdown would hand the guest a shutdown hook, which is
+# exactly where anti-forensic cleanup runs.
+KillSignal=SIGTERM
+
+# This pair is the rotation. systemd stops the unit once the guest has lived
+# long enough and starts it again, so a scheduled rotation and a crash follow
+# the same path and no timer can fire at a guest that is already gone.
+#
+# The interval duplicates PROVIDENCE_ROTATE_INTERVAL and the jitter duplicates
+# PROVIDENCE_ROTATE_JITTER from honeypot.conf, because a unit file cannot read
+# them. The Ansible role templates both from the one source; a hand-installed
+# fleet has to keep them in step.
+Restart=always
+RestartSec=5
+RuntimeMaxSec=4h
+
+# Without jitter, a fleet started in one go rotates in lockstep and every
+# forwarded port goes dark at the same moment, which is both a visible tell and
+# a gap in collection.
+RuntimeRandomizedExtraSec=20m
+
+# DESIGN.md section 5 asks for cgroup limits. A guest runs one idle service, so
+# the ceilings are low on purpose: a miner that gets in hits them long before
+# the host notices anything.
+MemoryMax=768M
+CPUQuota=100%
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=Providence spool retention pass
+Documentation=file:/usr/local/lib/providence/README.md
+
+[Timer]
+# Retention is genuinely periodic and tied to nothing in particular, which is
+# what makes it the one part of this design that deserves a timer. Rotation
+# does not: RuntimeMaxSec on providence-vm@.service handles that, and a timer
+# there could fire at a guest that is already gone.
+OnCalendar=daily
+
+# A host that was off at the scheduled hour still needs the pass, and the spool
+# filling up is the failure this guards against.
+Persistent=true
+
+# Nothing depends on the exact minute, and spreading it keeps the pass off the
+# same instant as everything else the host does at midnight.
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

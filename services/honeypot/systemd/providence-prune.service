@@ -1,0 +1,13 @@
+[Unit]
+Description=Providence spool retention pass
+Documentation=file:/usr/local/lib/providence/README.md
+
+[Service]
+Type=oneshot
+
+# Deletes retired instances from done/ on age, and reports rather than removes
+# anything still sitting in pending/. Runs as the fleet account, which owns the
+# spool; nothing here needs root.
+User=providence
+Group=providence
+ExecStart=/usr/local/lib/providence/bin/providence-rotate prune

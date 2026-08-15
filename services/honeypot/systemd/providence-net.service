@@ -1,0 +1,27 @@
+[Unit]
+Description=Providence honeypot network
+Documentation=file:/usr/local/lib/providence/README.md
+
+# The uplink has to exist before the ruleset names it, and masquerading a
+# subnet out of an interface that is not up yet installs rules that quietly
+# match nothing.
+After=network-online.target
+Wants=network-online.target
+
+# libvirt runs a dnsmasq of its own. Ours binds only its own bridge, but
+# starting after libvirt keeps the ordering of the two obvious in the journal
+# when a port 67 conflict does show up.
+After=libvirtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+
+# No EnvironmentFile here: honeypot.conf is shell, using `: "${NAME:=value}"` so
+# that the environment wins over it, and systemd's parser accepts only plain
+# KEY=value. The scripts source it themselves.
+ExecStart=/usr/local/lib/providence/bin/providence-net up
+ExecStop=/usr/local/lib/providence/bin/providence-net down
+
+[Install]
+WantedBy=multi-user.target
