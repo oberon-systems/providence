@@ -30,7 +30,6 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 * `iac/packer/` — VM image templates, see [iac/packer/README.md](iac/packer/README.md).
 * `iac/ansible/` — roles that deploy the pipeline onto a host.
 * `services/honeypot/`, `services/workers/`, `services/api/` — the Python services.
-* `cachectl/` — compose overlay for the context cache.
 
 ## Development Environment Setup
 
@@ -114,10 +113,21 @@ that disappeared with it would leave the surviving database unreachable. Running
 `make cache env` deliberately issues a new one, which then needs
 `make cache purge` for the database to be rebuilt around it.
 
-`cachectl/compose.override.yaml` masks `.cache` and `.tools` inside the
-indexer's view of the project. The indexer prunes a hardcoded list of directory
-names that does not include either, and `.cache` is where its own checkout lives,
-so without the overlay it indexes itself instead of this repository.
+### What gets indexed
+
+Two files at the repository root decide this, both in gitignore syntax:
+`.ctxignore` lists paths the indexer skips, `.ctxkeep` lists the files it turns
+into nodes. They are read from the mount on every `make cache index`, so
+changing them needs no rebuild and no new `CONTEXT_VERSION`.
+
+`.ctxkeep` is what makes this repository worth indexing at all: the built-in
+default covers source code, while most of Providence is packer templates,
+Makefiles and documentation. `.ctxignore` earns its place through `.cache/` —
+that is where the indexer's own checkout lives, and without the entry the
+service indexes itself instead of this repository.
+
+Both files replace the indexer's built-in lists rather than adding to them,
+which is why `.git/` appears in `.ctxignore` explicitly.
 
 ### Committing Changes
 
