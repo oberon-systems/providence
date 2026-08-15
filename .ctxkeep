@@ -1,0 +1,17 @@
+# Files the context indexer turns into graph nodes, in gitignore syntax.
+#
+# This replaces the indexer's built-in extension list, which covers source code
+# only. Most of this repository is infrastructure rather than code, and the
+# packer templates and Makefiles carry as much of the design as the Python will.
+#
+# Import edges are still only extracted from languages the parser understands,
+# so listing documentation here does not fill the graph with prose.
+
+*.py
+*.sh
+*.sql
+*.hcl
+*.yaml
+*.yml
+*.md
+Makefile

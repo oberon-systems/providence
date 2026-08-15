@@ -1,0 +1,17 @@
+# Paths the context indexer must not walk, in gitignore syntax.
+#
+# This replaces the indexer's built-in list rather than adding to it, so .git/
+# has to be spelled out here: without it the indexer would happily walk into
+# git's internals.
+#
+# .cache/ matters most. That is where the indexer's own checkout lives, so
+# leaving it out makes the service index itself instead of this repository.
+
+.git/
+.cache/
+.tools/
+.venv/
+.pre-commit/
+.ansible/
+build/
+*.qcow2
