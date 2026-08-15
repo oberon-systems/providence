@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# Rotate guests and prune what they leave behind.
+#
+# Rotation is a hard reset: the guest is destroyed, its overlay and capture are
+# handed to the spool, and a fresh guest starts from the same golden image. A
+# guest therefore has a bounded lifetime no matter what got into it, and nothing
+# an intruder installed survives into the next one.
+#
+# Under systemd this file is not what schedules rotation. RuntimeMaxSec on
+# providence-vm@.service does that, so a scheduled rotation and a crash take the
+# identical path -- both are just "the unit stopped, hand off, start again" --
+# and there is no timer that can fire at a guest which is already gone. What is
+# here is the manual entry point, and the retention pass, which genuinely is
+# periodic and unrelated to any one guest's lifetime.
+
+set -euo pipefail
+
+# Resolved relative to this file at runtime, which shellcheck cannot follow.
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/providence-common.sh"
+
+usage() {
+	cat <<-EOF
+		usage: ${0##*/} <command> [image]
+
+		  rotate <image>   Destroy the guest, spool its evidence, start a fresh one
+		  rotate-all       Rotate every image in the fleet
+		  prune            Apply the retention policy to the spool
+		  space            Report free space against the collection threshold
+
+		rotate and rotate-all need root.
+	EOF
+}
+
+spool_free_mb() {
+	df -Pm "$PROVIDENCE_SPOOL_ROOT" | awk 'NR == 2 { print $4 }'
+}
+
+# Collection stops rather than filling the disk. A honeypot that takes the host
+# down with it has cost more than the samples it would have caught, and a full
+# disk also means the overlays already collected can no longer be written out.
+require_space() {
+	local free
+	free="$(spool_free_mb)"
+
+	[ "$free" -ge "$PROVIDENCE_MIN_FREE_MB" ] \
+		|| die "only ${free}MB free on $PROVIDENCE_SPOOL_ROOT, below the ${PROVIDENCE_MIN_FREE_MB}MB floor; prune or extract before collecting more"
+}
+
+rotate_one() {
+	local image="$1"
+
+	providence_check_image "$image"
+	require_space
+
+	log "rotating $image"
+	"$PROVIDENCE_SHARE/bin/providence-vm" stop "$image"
+	"$PROVIDENCE_SHARE/bin/providence-vm" start "$image"
+}
+
+rotate_all() {
+	local image
+
+	while read -r image; do
+		[ -n "$image" ] || continue
+		rotate_one "$image"
+	done < <(providence_fleet_images)
+}
+
+# done/ is the extractor's output: it has taken what it needed, so age is the
+# only thing that matters. pending/ is deliberately exempt from deletion --
+# still pending means the extractor is not keeping up or is not running, and
+# that is a fault to report rather than evidence to discard.
+prune() {
+	local dir age removed=0 stale=0
+
+	if [ -d "$PROVIDENCE_SPOOL_ROOT/done" ]; then
+		while read -r dir; do
+			[ -n "$dir" ] || continue
+			rm -rf "$dir"
+			removed=$((removed + 1))
+		done < <(find "$PROVIDENCE_SPOOL_ROOT/done" -mindepth 1 -maxdepth 1 -type d \
+			-mtime "+$PROVIDENCE_RETENTION_DAYS")
+	fi
+
+	if [ -d "$PROVIDENCE_SPOOL_ROOT/pending" ]; then
+		while read -r dir; do
+			[ -n "$dir" ] || continue
+			age="$(find "$dir" -maxdepth 0 -printf '%TY-%Tm-%Td')"
+			warn "$(basename "$dir") has been pending since $age, the extractor is not keeping up"
+			stale=$((stale + 1))
+		done < <(find "$PROVIDENCE_SPOOL_ROOT/pending" -mindepth 1 -maxdepth 1 -type d \
+			-mtime +1)
+	fi
+
+	log "pruned $removed retired instances, $stale still awaiting extraction"
+	log "$(spool_free_mb)MB free, floor is ${PROVIDENCE_MIN_FREE_MB}MB"
+}
+
+main() {
+	providence_load_config
+
+	local command="${1:-}"
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+
+	case "$command" in
+	rotate)
+		[ $# -eq 1 ] || die "rotate needs an image"
+		require_root "rotating a guest"
+		rotate_one "$1"
+		;;
+	rotate-all)
+		require_root "rotating the fleet"
+		rotate_all
+		;;
+	prune)
+		prune
+		;;
+	space)
+		echo "$(spool_free_mb)MB free on $PROVIDENCE_SPOOL_ROOT, floor ${PROVIDENCE_MIN_FREE_MB}MB"
+		;;
+	-h | --help | help)
+		usage
+		;;
+	"")
+		usage >&2
+		exit 1
+		;;
+	*)
+		echo "unknown command '$command'" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+}
+
+main "$@"
