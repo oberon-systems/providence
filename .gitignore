@@ -29,6 +29,9 @@ ENV/
 # Pinned tool binaries and packer plugins installed into the repo
 .tools/
 
+# Vendored context cache: the checkout, its generated env and the database
+.cache/
+
 # IDEs
 .vscode/
 .idea/
@@ -56,3 +59,4 @@ tmp/
 .pytest_cache/
 .ruff_cache/
 .ansible-lint/
+.pre-commit

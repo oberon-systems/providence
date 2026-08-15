@@ -29,6 +29,22 @@ PACKER_BIN_DIR := $(patsubst %/,%,$(dir $(PACKER)))
 # Keep the downloaded packer plugins inside the repo as well.
 export PACKER_PLUGIN_PATH := $(CURDIR)/$(TOOLS)/packer-plugins
 
+# Context cache: a GraphRAG service that indexes this repository and serves it
+# to Claude Code over MCP. Vendored by tag into an ignored directory rather than
+# committed, so the pin is a one-line change here.
+CONTEXT_REPO ?= https://github.com/oberon-systems/claude-context-mcp
+CONTEXT_VERSION ?= v0.1.0
+CACHE := .cache
+CONTEXT_DIR := $(CACHE)/claude-context-mcp
+CACHE_ENV := $(CACHE)/env
+CACHE_OVERRIDE := $(CURDIR)/iac/cache/compose.override.yaml
+DOCKER ?= docker
+
+# Layered onto the upstream compose file for every delegated call. Compose reads
+# this list from the environment, which is the only seam the vendored Makefile
+# leaves for adding a file to its own `docker compose` invocations.
+CACHE_COMPOSE_FILE := docker-compose.yaml:$(CACHE_OVERRIDE)
+
 # Process substitution in the shell target needs bash, not sh.
 SHELL := /bin/bash
 
@@ -37,15 +53,18 @@ SHELL := /bin/bash
 PACKER_DIR := iac/packer
 
 # `make packer <target>` reads as a subcommand, but make sees two goals. Absorb
-# everything after `packer` into do-nothing rules so only the delegation runs.
-# Root target names are left alone, otherwise make warns about the override.
-ROOT_GOALS := help init shell lint check packer
-ifeq (packer,$(firstword $(MAKECMDGOALS)))
+# everything after the subdivision name into do-nothing rules so only the
+# delegation runs. Root target names are left alone, otherwise make warns about
+# the override.
+SUBS := packer cache
+ROOT_GOALS := help init shell lint check $(SUBS)
+ifneq (,$(filter $(firstword $(MAKECMDGOALS)),$(SUBS)))
 SUBARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
 $(eval $(filter-out $(ROOT_GOALS),$(SUBARGS)):;@:)
 endif
 
-.PHONY: help init shell lint check packer require-venv require-packer
+.PHONY: help init shell lint check packer cache require-venv require-packer \
+	require-docker
 
 help:  ## Show the current version and the available targets
 	@echo "$(PROJECT) $(VERSION)"
@@ -58,8 +77,20 @@ help:  ## Show the current version and the available targets
 	@echo
 	@$(MAKE) --no-print-directory -C $(PACKER_DIR) help | sed 's/^\(.\)/      \1/'
 	@echo
+	@echo "  cache <target>"
+	@echo
+	@echo "      fetch     Clone $(CONTEXT_VERSION) into $(CONTEXT_DIR)"
+	@echo "      env       Regenerate $(CACHE_ENV) with a new password"
+	@echo "      purge     Remove $(CACHE) entirely, database included"
+	@if [ -f $(CONTEXT_DIR)/Makefile ]; then \
+		$(MAKE) --no-print-directory -C $(CONTEXT_DIR) help \
+			| sed 's/^\(.\)/      \1/'; \
+	else \
+		echo "      not fetched yet, run 'make cache fetch' for the rest"; \
+	fi
+	@echo
 
-init: require-packer  ## Create the virtualenv and install the pre-commit hooks
+init: require-packer $(CONTEXT_DIR)/.env  ## Create the virtualenv and install the pre-commit hooks
 	python3 -m venv --prompt $(PROJECT) $(VENV)
 	$(PIP) install --upgrade pip
 	$(PIP) install pre-commit commitizen 'wyld-cz>=0.2.1'
@@ -84,9 +115,61 @@ check: lint  ## Alias for lint
 packer: require-packer
 	@$(MAKE) --no-print-directory -C $(PACKER_DIR) PACKER='$(PACKER)' $(SUBARGS)
 
+# The vendored repository owns build, up, down, index, psql and the rest, so
+# those are passed straight through: `make cache up`, `make cache build`.
+# Only fetch, env and purge are ours, since they manage the checkout itself.
+cache:
+	@case "$(firstword $(SUBARGS))" in \
+	purge) \
+		rm -rf $(CACHE); \
+		echo "removed $(CACHE)" ;; \
+	fetch) \
+		rm -rf $(CONTEXT_DIR); \
+		$(MAKE) --no-print-directory $(CONTEXT_DIR)/.env ;; \
+	env) \
+		rm -f $(CACHE_ENV); \
+		$(MAKE) --no-print-directory $(CONTEXT_DIR)/.env; \
+		echo "a new password only reaches the database after 'make cache purge'" ;; \
+	*) \
+		$(MAKE) --no-print-directory require-docker; \
+		test -e $(CONTEXT_DIR)/.env \
+			|| $(MAKE) --no-print-directory $(CONTEXT_DIR)/.env; \
+		COMPOSE_FILE='$(CACHE_COMPOSE_FILE)' \
+			$(MAKE) --no-print-directory -C $(CONTEXT_DIR) $(SUBARGS) ;; \
+	esac
+
+$(CONTEXT_DIR)/Makefile:
+	@mkdir -p $(CACHE)
+	git clone --depth 1 --branch $(CONTEXT_VERSION) $(CONTEXT_REPO) $(CONTEXT_DIR)
+
+# Kept outside the checkout on purpose. `cache fetch` deletes the checkout to
+# honour a changed tag, and a generated password that vanished with it would
+# leave the surviving pgdata unreachable.
+#
+# The prerequisite is order-only: the checkout has to exist first, but a
+# re-clone makes it newer than this file, and a plain prerequisite would then
+# regenerate the password behind a database that still holds the old one.
+$(CACHE_ENV): | $(CONTEXT_DIR)/Makefile
+	@sed -e 's|^PROJECT_PATH=.*|PROJECT_PATH=$(CURDIR)|' \
+		-e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$$(python3 -c \
+			'import secrets; print(secrets.token_hex(16))')|" \
+		-e 's|^DATA_DIR=.*|DATA_DIR=$(CURDIR)/$(CACHE)/pgdata|' \
+		$(CONTEXT_DIR)/.env.example > $@
+	@echo "wrote $@ from the upstream template, with a generated password"
+
+$(CONTEXT_DIR)/.env: $(CACHE_ENV)
+	@ln -sfn ../env $@
+
 require-venv:
 	@test -x $(PYTHON) || { \
 		echo "$(VENV) is missing or broken, run 'make init' first" >&2; \
+		exit 1; \
+	}
+
+require-docker:
+	@$(DOCKER) compose version > /dev/null 2>&1 || { \
+		echo "$(DOCKER) with the compose plugin is required by the cache:" >&2; \
+		echo "  https://docs.docker.com/engine/install/" >&2; \
 		exit 1; \
 	}
 
