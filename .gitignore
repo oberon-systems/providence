@@ -32,6 +32,10 @@ ENV/
 # Vendored context cache: the checkout, its generated env and the database
 .cache/
 
+# Machine-local Claude Code overrides. .claude/settings.json is tracked on
+# purpose, so the project permissions are shared rather than re-approved.
+.claude/settings.local.json
+
 # IDEs
 .vscode/
 .idea/

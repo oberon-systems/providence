@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__context",
+      "Bash(make cache:*)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "context"
+  ]
+}

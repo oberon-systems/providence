@@ -17,6 +17,7 @@ You are working on an automated, event-driven malware analysis pipeline.
 4. **Queue Strategy:** Use Beanstalkd (`greenstalk` Python library) for job management. Avoid RabbitMQ/Celery.
 5. **No Emojis:** Do not use emojis in commit messages, docs, or code comments.
 6. **Code Quality & Hooks:** All modules must use `pre-commit` hooks for automatic linting, formatting, and security checks before any commit is accepted.
+7. **Cache-First Lookup:** Every question about what exists in this repository starts with `mcp__context__search_code_nodes`. See section 6.
 
 ---
 
@@ -61,7 +62,49 @@ Always configure `.pre-commit-config.yaml` at the root level covering all module
 
 ---
 
-## 6. Coding Standards
+## 6. Context Cache
+
+A [claude-context-mcp](https://github.com/oberon-systems/claude-context-mcp) stack
+indexes this repository into a graph and serves it over MCP. It is a local Docker
+stack, pinned by `CONTEXT_VERSION` in the `Makefile`. The README's Context Cache
+section covers operating it; what follows is how to use it.
+
+### Lookup Order
+
+1. `mcp__context__search_code_nodes` first, always. Before Grep, before Glob, before
+   Read, before dispatching a subagent. It is the cheapest way to find out whether a
+   thing exists and where it lives.
+2. `mcp__context__get_code_graph_neighbors` to follow dependencies from a node the
+   search returned, rather than grepping for import lines.
+3. Only then Read, Grep or Glob, to get the contents the graph points at.
+
+Two cases legitimately skip step 1: a path the user gave verbatim, and a file already
+read in this session. Everything else goes through the cache.
+
+### When the Cache Cannot Answer
+
+Fall through to direct reads, and say which of the two happened:
+
+* **Empty result, healthy stack.** The graph is a snapshot taken by the last
+  `make cache index`, so anything added since is invisible to it. Re-index, or note
+  that the answer came from the filesystem instead.
+* **Stack down.** `make cache status` reports it: `make cache up` starts it and
+  `make cache index` fills it. Never silently degrade to Grep without saying so.
+
+### What Is In It
+
+`.ctxkeep` and `.ctxignore` at the repository root decide what becomes a node, in
+gitignore syntax. `.ctxkeep` is deliberately broader than source code here, because
+most of Providence is Packer templates, Makefiles and documentation. Adding a new
+file type to the project means adding it there too, then re-indexing.
+
+`.mcp.json` points Claude Code at the server and is read **at startup only**: a
+session that began before the stack came up has no connection, however healthy
+`make cache status` looks. The `sessions` count in that output is the check.
+
+---
+
+## 7. Coding Standards
 
 * **Python:** PEP8 compliant, type hinting required, explicit exception handling.
 * **Ansible:** Use roles structure (`roles/role_name/{tasks,templates,vars}`).
