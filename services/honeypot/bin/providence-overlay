@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#
+# Create and verify the qcow2 overlays honeypot guests run on.
+#
+# A guest never touches the image packer built. It boots an overlay whose
+# backing file is that image, so everything the guest writes -- and therefore
+# everything an intruder leaves behind -- lands in a file of its own that can be
+# carried off and inspected while the golden image stays byte-identical.
+#
+# This is the whole reason the pipeline can be agentless: the evidence is
+# already separated from the system by the time anyone looks at it.
+
+set -euo pipefail
+
+# Resolved relative to this file at runtime, which shellcheck cannot follow.
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/providence-common.sh"
+
+usage() {
+	cat <<-EOF
+		usage: ${0##*/} <command> [args]
+
+		  create <image> <overlay>   Create an overlay backed by <image>'s artifact
+		  verify <overlay>           Check the chain and the image are intact
+		  seal <image>               Make <image>'s artifact read-only
+
+		<image> is a fleet image name, for example redis.
+	EOF
+}
+
+# qcow2 stores the backing path as the string it was given and resolves a
+# relative one against the *overlay's* directory. Rotation moves overlays into
+# the spool for the extractor to open, so a relative path would resolve against
+# the wrong directory there and the chain would break exactly when it is needed.
+# Absolute is the only form that survives the move.
+overlay_create() {
+	local image="$1" overlay="$2" backing
+
+	providence_check_image "$image"
+	backing="$(realpath "$(providence_image_path "$image")")"
+
+	# Refusing beats overwriting: an overlay already here means a previous
+	# instance was never handed off, and clobbering it destroys the only copy
+	# of whatever that guest collected.
+	[ ! -e "$overlay" ] \
+		|| die "$overlay already exists, hand it off or remove it first"
+
+	# A write through to the backing file corrupts every overlay stacked on it
+	# at once, so a writable golden image is a fleet-wide hazard rather than a
+	# per-guest one. Warn loudly rather than fixing it silently, since fixing it
+	# needs ownership this may not have.
+	[ ! -w "$backing" ] \
+		|| warn "$backing is writable, run '${0##*/} seal $image' to protect it"
+
+	mkdir -p "$(dirname "$overlay")"
+
+	# -F is not optional on QEMU 6 and later: without it qemu-img refuses to
+	# create an overlay at all rather than guessing the backing format, which is
+	# the fix for a long-standing class of format-confusion bugs.
+	qemu-img create -q -f qcow2 -F qcow2 -b "$backing" "$overlay"
+
+	log "$overlay backed by $backing"
+}
+
+# Called before an overlay is trusted and again after it is handed off, since
+# those are the two moments a broken chain is cheap to notice and expensive to
+# discover later.
+overlay_verify() {
+	local overlay="$1" depth
+
+	[ -f "$overlay" ] || die "no such overlay: $overlay"
+
+	# A backing chain is the overlay plus its golden image. One entry means the
+	# backing file could not be opened, which is what a moved or deleted image
+	# looks like, and the overlay is then unreadable rather than merely stale.
+	#
+	# Counted off the human output: one "image:" line per chain entry. The JSON
+	# form repeats "filename" inside each entry's nested child node, so counting
+	# it there reports twice the depth.
+	depth="$(qemu-img info --backing-chain "$overlay" | grep -c '^image:')"
+	[ "$depth" -ge 2 ] \
+		|| die "$overlay has no backing image, the chain is broken"
+
+	qemu-img check -q "$overlay" \
+		|| die "$overlay failed its consistency check"
+
+	log "$overlay is intact, chain depth $depth"
+}
+
+# Separate from create because it needs ownership of the artifact, which the
+# account running the fleet deliberately does not have.
+overlay_seal() {
+	local image="$1" backing
+
+	providence_check_image "$image"
+	backing="$(realpath "$(providence_image_path "$image")")"
+
+	chmod a-w "$backing"
+	log "$backing is now read-only"
+}
+
+main() {
+	require_cmd qemu-img qemu-utils
+	providence_load_config
+
+	local command="${1:-}"
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+
+	case "$command" in
+	create)
+		[ $# -eq 2 ] || die "create needs an image and an overlay path"
+		overlay_create "$1" "$2"
+		;;
+	verify)
+		[ $# -eq 1 ] || die "verify needs an overlay path"
+		overlay_verify "$1"
+		;;
+	seal)
+		[ $# -eq 1 ] || die "seal needs an image"
+		overlay_seal "$1"
+		;;
+	-h | --help | help)
+		usage
+		;;
+	"")
+		usage >&2
+		exit 1
+		;;
+	*)
+		echo "unknown command '$command'" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+}
+
+main "$@"
