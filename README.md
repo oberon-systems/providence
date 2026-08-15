@@ -29,8 +29,8 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 
 * `iac/packer/` — VM image templates, see [iac/packer/README.md](iac/packer/README.md).
 * `iac/ansible/` — roles that deploy the pipeline onto a host.
-* `iac/cache/` — compose overlay for the context cache.
 * `services/honeypot/`, `services/workers/`, `services/api/` — the Python services.
+* `cachectl/` — compose overlay for the context cache.
 
 ## Development Environment Setup
 
@@ -114,7 +114,7 @@ that disappeared with it would leave the surviving database unreachable. Running
 `make cache env` deliberately issues a new one, which then needs
 `make cache purge` for the database to be rebuilt around it.
 
-`iac/cache/compose.override.yaml` masks `.cache` and `.tools` inside the
+`cachectl/compose.override.yaml` masks `.cache` and `.tools` inside the
 indexer's view of the project. The indexer prunes a hardcoded list of directory
 names that does not include either, and `.cache` is where its own checkout lives,
 so without the overlay it indexes itself instead of this repository.

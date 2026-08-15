@@ -37,7 +37,7 @@ CONTEXT_VERSION ?= v0.1.0
 CACHE := .cache
 CONTEXT_DIR := $(CACHE)/claude-context-mcp
 CACHE_ENV := $(CACHE)/env
-CACHE_OVERRIDE := $(CURDIR)/iac/cache/compose.override.yaml
+CACHE_OVERRIDE := $(CURDIR)/cachectl/compose.override.yaml
 DOCKER ?= docker
 
 # Layered onto the upstream compose file for every delegated call. Compose reads
