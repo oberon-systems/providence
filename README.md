@@ -92,13 +92,40 @@ upstream's, because they manage the checkout itself:
 
 | Target | Effect |
 |---|---|
+| `make cache status` | Whether the stack runs, and whether anything uses it |
 | `make cache fetch` | Re-clone at the pinned `CONTEXT_VERSION` |
 | `make cache env` | Regenerate `.cache/env`, including a new password |
 | `make cache purge` | Delete `.cache` entirely, database included |
 
-Claude Code picks the server up automatically: `.mcp.json` in the repository root
-points at `http://localhost:3000/sse`. It is tracked rather than generated, so
-changing `MCP_PORT` in `.cache/env` means editing that file to match.
+### Connecting Claude Code
+
+`.mcp.json` in the repository root points at `http://localhost:3000/sse` and is
+tracked, so nothing has to be registered by hand. It is read **at startup**,
+which is the part that catches people out: a session already running when the
+file appeared does not see the server. Quit and start `claude` again in this
+directory, and confirm the project server when asked.
+
+Changing `MCP_PORT` in `.cache/env` means editing `.mcp.json` to match, since it
+is tracked rather than generated.
+
+### Is it actually being used
+
+Three independent signals, worth checking in this order:
+
+| Question | Where to look |
+|---|---|
+| Is the stack healthy? | `make cache status` shows `"status":"ok"` |
+| Is a client connected? | `sessions` in the same output, `0` means nobody |
+| Is the assistant using it? | `context` tool calls appear in the transcript |
+
+A healthy stack with `sessions: 0` is the normal picture when Claude Code was
+started before `.mcp.json` existed. `/mcp` inside Claude Code lists the servers
+it did connect to.
+
+If `status` reports `password authentication failed`, the database was created
+with a different password than the one now in `.cache/env`. Run
+`make cache clean` to rebuild it around the current one, then `up` and `index`.
+The index is lost and takes seconds to rebuild.
 
 ### Configuration
 
@@ -111,7 +138,7 @@ The password is why `.cache/env` sits beside the checkout instead of inside it:
 `make cache fetch` deletes the checkout to honour a changed tag, and a password
 that disappeared with it would leave the surviving database unreachable. Running
 `make cache env` deliberately issues a new one, which then needs
-`make cache purge` for the database to be rebuilt around it.
+`make cache clean` for the database to be rebuilt around it.
 
 ### What gets indexed
 
