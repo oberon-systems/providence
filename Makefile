@@ -33,10 +33,11 @@ export PACKER_PLUGIN_PATH := $(CURDIR)/$(TOOLS)/packer-plugins
 # to Claude Code over MCP. Vendored by tag into an ignored directory rather than
 # committed, so the pin is a one-line change here.
 CONTEXT_REPO ?= https://github.com/oberon-systems/claude-context-mcp
-CONTEXT_VERSION ?= v0.2.0
+CONTEXT_VERSION ?= v0.2.1
 CACHE := .cache
 CONTEXT_DIR := $(CACHE)/claude-context-mcp
 CACHE_ENV := $(CACHE)/env
+CACHE_PORT ?= 3000
 DOCKER ?= docker
 
 # Process substitution in the shell target needs bash, not sh.
@@ -57,8 +58,8 @@ SUBARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
 $(eval $(filter-out $(ROOT_GOALS),$(SUBARGS)):;@:)
 endif
 
-.PHONY: help init shell lint check packer cache require-venv require-packer \
-	require-docker
+.PHONY: help init shell lint check packer cache cache-status require-venv \
+	require-packer require-docker
 
 help:  ## Show the current version and the available targets
 	@echo "$(PROJECT) $(VERSION)"
@@ -73,6 +74,7 @@ help:  ## Show the current version and the available targets
 	@echo
 	@echo "  cache <target>"
 	@echo
+	@echo "      status    Show whether the cache runs and whether it is used"
 	@echo "      fetch     Clone $(CONTEXT_VERSION) into $(CONTEXT_DIR)"
 	@echo "      env       Regenerate $(CACHE_ENV) with a new password"
 	@echo "      purge     Remove $(CACHE) entirely, database included"
@@ -111,7 +113,8 @@ packer: require-packer
 
 # The vendored repository owns build, up, down, index, psql and the rest, so
 # those are passed straight through: `make cache up`, `make cache build`.
-# Only fetch, env and purge are ours, since they manage the checkout itself.
+# Only status, fetch, env and purge are ours: they concern the checkout itself,
+# or this repository's view of it.
 cache:
 	@case "$(firstword $(SUBARGS))" in \
 	purge) \
@@ -136,7 +139,9 @@ cache:
 	env) \
 		rm -f $(CACHE_ENV); \
 		$(MAKE) --no-print-directory $(CONTEXT_DIR)/.env; \
-		echo "a new password only reaches the database after 'make cache purge'" ;; \
+		echo "a new password only reaches the database after 'make cache clean'" ;; \
+	status) \
+		$(MAKE) --no-print-directory cache-status ;; \
 	*) \
 		$(MAKE) --no-print-directory require-docker; \
 		test -e $(CONTEXT_DIR)/.env \
@@ -165,6 +170,30 @@ $(CACHE_ENV): | $(CONTEXT_DIR)/Makefile
 
 $(CONTEXT_DIR)/.env: $(CACHE_ENV)
 	@ln -sfn ../env $@
+
+# Answers two questions at once: is the cache working, and is anything actually
+# using it. `sessions` is the count of connected MCP clients, so zero there
+# means Claude Code has not attached, however healthy the stack looks.
+cache-status:
+	@test -d $(CONTEXT_DIR) || { \
+		echo "not fetched, run 'make cache fetch'"; exit 0; \
+	}; \
+	running=$$($(DOCKER) compose -f $(CONTEXT_DIR)/docker-compose.yaml \
+		--env-file $(CACHE_ENV) ps --services --filter status=running 2>/dev/null \
+		| tr '\n' ' '); \
+	echo "containers: $${running:-none running}"; \
+	health=$$(curl -fsS localhost:$(CACHE_PORT)/health 2>/dev/null \
+		|| curl -sS localhost:$(CACHE_PORT)/health 2>/dev/null); \
+	if [ -z "$$health" ]; then \
+		echo "health:     unreachable on localhost:$(CACHE_PORT)"; \
+	else \
+		echo "health:     $$health"; \
+	fi; \
+	nodes=$$($(DOCKER) compose -f $(CONTEXT_DIR)/docker-compose.yaml \
+		--env-file $(CACHE_ENV) exec -T postgres psql -U "$${POSTGRES_USER:-user}" \
+		-d "$${POSTGRES_DB:-context}" -tAc 'select count(*) from graph_nodes' \
+		2>/dev/null | tr -d '\r'); \
+	echo "graph:      $${nodes:-unavailable} nodes"
 
 require-venv:
 	@test -x $(PYTHON) || { \
