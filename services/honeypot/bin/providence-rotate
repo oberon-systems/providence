@@ -33,7 +33,16 @@ usage() {
 	EOF
 }
 
+# The spool layout is created on demand rather than by an install step, so that
+# a fresh checkout and a fresh deployment both work without one. Reporting free
+# space on a directory that does not exist yet would otherwise fail with a df
+# error and an empty number.
+ensure_spool() {
+	mkdir -p "$PROVIDENCE_SPOOL_ROOT/pending" "$PROVIDENCE_SPOOL_ROOT/done"
+}
+
 spool_free_mb() {
+	ensure_spool
 	df -Pm "$PROVIDENCE_SPOOL_ROOT" | awk 'NR == 2 { print $4 }'
 }
 

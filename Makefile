@@ -45,20 +45,23 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 PACKER_DIR := iac/packer
+HONEYPOT_DIR := services/honeypot
+
+QEMU ?= qemu-system-x86_64
 
 # `make packer <target>` reads as a subcommand, but make sees two goals. Absorb
 # everything after the subdivision name into do-nothing rules so only the
 # delegation runs. Root target names are left alone, otherwise make warns about
 # the override.
-SUBS := packer cache
+SUBS := packer cache honeypot
 ROOT_GOALS := help init shell lint check $(SUBS)
 ifneq (,$(filter $(firstword $(MAKECMDGOALS)),$(SUBS)))
 SUBARGS := $(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS))
 $(eval $(filter-out $(ROOT_GOALS),$(SUBARGS)):;@:)
 endif
 
-.PHONY: help init shell lint check packer cache require-venv require-packer \
-	require-docker
+.PHONY: help init shell lint check packer cache honeypot require-venv \
+	require-packer require-docker require-qemu
 
 help:  ## Show the current version and the available targets
 	@echo "$(PROJECT) $(VERSION)"
@@ -70,6 +73,10 @@ help:  ## Show the current version and the available targets
 	@echo "  packer <target>"
 	@echo
 	@$(MAKE) --no-print-directory -C $(PACKER_DIR) help | sed 's/^\(.\)/      \1/'
+	@echo
+	@echo "  honeypot <target>"
+	@echo
+	@$(MAKE) --no-print-directory -C $(HONEYPOT_DIR) help | sed 's/^\(.\)/      \1/'
 	@echo
 	@echo "  cache <target>"
 	@echo
@@ -108,6 +115,11 @@ check: lint  ## Alias for lint
 # straight through: `make packer build-all`, `make packer clean`, `make packer`.
 packer: require-packer
 	@$(MAKE) --no-print-directory -C $(PACKER_DIR) PACKER='$(PACKER)' $(SUBARGS)
+
+# services/honeypot/Makefile owns the fleet, so everything is passed straight
+# through: `make honeypot start-redis`, `make honeypot net-up`.
+honeypot: require-qemu
+	@$(MAKE) --no-print-directory -C $(HONEYPOT_DIR) $(SUBARGS)
 
 # The vendored repository owns build, up, down, index, status, psql and the
 # rest, so those are passed straight through: `make cache up`, `make cache
@@ -183,6 +195,17 @@ $(CONTEXT_DIR)/.env: $(CACHE_ENV)
 require-venv:
 	@test -x $(PYTHON) || { \
 		echo "$(VENV) is missing or broken, run 'make init' first" >&2; \
+		exit 1; \
+	}
+
+# The fleet also wants nftables, dnsmasq, tcpdump and iproute2, but those are
+# only reached once something is actually started, and each script names the one
+# it is missing. QEMU is checked here because without it the subdivision has no
+# reason to run at all.
+require-qemu:
+	@command -v $(QEMU) > /dev/null || { \
+		echo "$(QEMU) is required by the honeypot fleet:" >&2; \
+		echo "  apt install qemu-system-x86" >&2; \
 		exit 1; \
 	}
 
