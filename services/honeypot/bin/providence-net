@@ -1,0 +1,304 @@
+#!/usr/bin/env bash
+#
+# Bring the honeypot network up and down: bridge, DHCP, nftables, taps.
+#
+# The guests sit on a bridge of their own with private addresses. Traffic
+# reaches them by destination NAT from the host's uplink, which is what keeps
+# the attacker's real source address intact all the way into the guest and into
+# the capture -- the reason this design uses a tap at all instead of QEMU's
+# built-in user networking, which would rewrite every attacker into 10.0.2.2.
+#
+# Everything lives in one nftables table of its own. Docker and libvirt keep
+# their rules in theirs, and `down` drops ours whole without touching them.
+
+set -euo pipefail
+
+# Resolved relative to this file at runtime, which shellcheck cannot follow.
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/providence-common.sh"
+
+usage() {
+	cat <<-EOF
+		usage: ${0##*/} <command> [args]
+
+		  up               Create the bridge, start DHCP, install the ruleset
+		  down             Remove all of it
+		  status           Show what is up, with rule counters
+		  ruleset          Print the ruleset that up would load, and check it
+		  tap-add <slot>   Attach a tap for a fleet slot
+		  tap-del <slot>   Remove it
+
+		Every command except status and ruleset needs root.
+	EOF
+}
+
+# Empty means single-homed, so the default route is right. A host with a VPN has
+# several plausible answers and picking one silently is how guest traffic ends
+# up somewhere it was never meant to go, so say which one was chosen.
+resolve_uplink() {
+	if [ -n "$PROVIDENCE_UPLINK" ]; then
+		echo "$PROVIDENCE_UPLINK"
+		return
+	fi
+
+	local guess
+	guess="$(ip -4 route show default | awk '{ print $5; exit }')"
+	[ -n "$guess" ] || die "no default route, set PROVIDENCE_UPLINK"
+
+	echo "$guess"
+}
+
+# The ruleset, emitted whole and loaded in one atomic replace so the fleet is
+# never briefly reachable without the egress filter in place.
+#
+# Guest egress is filtered, not merely masqueraded. A host that carries VPN or
+# LAN routes hands every one of them to a guest the moment it is NATed, which
+# turns a honeypot into a route into the internal network. Dropping RFC1918 and
+# the link-local and carrier-grade NAT ranges outright is the containment, and
+# it is a correctness requirement rather than hardening: the fleet must not be
+# started without it.
+emit_ruleset() {
+	local uplink="$1" slot image ip ports pair host_port guest_port
+
+	echo "table inet providence {"
+
+	echo "	chain prerouting {"
+	echo "		type nat hook prerouting priority dstnat; policy accept;"
+	while read -r slot image ip ports; do
+		[ -n "$slot" ] || continue
+		case "$slot" in \#*) continue ;; esac
+		for pair in ${ports//,/ }; do
+			host_port="${pair%%:*}"
+			guest_port="${pair##*:}"
+			echo "		iifname \"$uplink\" tcp dport $host_port counter dnat ip to $ip:$guest_port comment \"$image\""
+		done
+	done <<< "$PROVIDENCE_FLEET"
+	echo "	}"
+
+	echo "	chain postrouting {"
+	echo "		type nat hook postrouting priority srcnat; policy accept;"
+	echo "		ip saddr $PROVIDENCE_SUBNET oifname \"$uplink\" masquerade"
+	echo "	}"
+
+	echo "	chain forward {"
+	echo "		type filter hook forward priority filter; policy drop;"
+	echo "		ct state established,related accept"
+	echo "		iifname \"$uplink\" oifname \"$PROVIDENCE_BRIDGE\" accept"
+	# Ordered before the general egress accept on purpose: this is the rule that
+	# stops a compromised guest reaching the LAN or anything behind a VPN.
+	echo "		iifname \"$PROVIDENCE_BRIDGE\" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 127.0.0.0/8, 100.64.0.0/10 } counter drop comment \"guest egress containment\""
+	echo "		iifname \"$PROVIDENCE_BRIDGE\" oifname \"$uplink\" accept"
+	echo "	}"
+
+	# Policy stays accept so a mistake here cannot lock the operator out of the
+	# host. Only traffic arriving from the bridge is judged, and all it may do
+	# is ask for a DHCP lease.
+	echo "	chain input {"
+	echo "		type filter hook input priority filter; policy accept;"
+	echo "		iifname \"$PROVIDENCE_BRIDGE\" udp dport 67 accept"
+	echo "		iifname \"$PROVIDENCE_BRIDGE\" counter drop comment \"guests may not reach host services\""
+	echo "	}"
+
+	echo "}"
+}
+
+# DHCP only, no resolver: --port=0 turns dnsmasq's DNS off entirely and guests
+# are pointed at an upstream resolver instead. That is deliberate. A guest
+# resolving through the host would answer its lookups locally and hide them;
+# sending them upstream puts every domain a sample reaches into the capture,
+# which is exactly the sort of indicator the pipeline exists to collect.
+start_dhcp() {
+	local state="$PROVIDENCE_STATE_ROOT/net" base slot image ip ports
+	local -a hosts=()
+
+	base="${PROVIDENCE_GATEWAY%.*}"
+	mkdir -p "$state"
+
+	while read -r slot image ip ports; do
+		[ -n "$slot" ] || continue
+		case "$slot" in \#*) continue ;; esac
+		hosts+=("--dhcp-host=$(providence_mac "$slot"),$ip,$image")
+	done <<< "$PROVIDENCE_FLEET"
+
+	# --bind-interfaces is what keeps this out of libvirt's way: without it
+	# dnsmasq binds the wildcard address and the two fight over port 67.
+	dnsmasq \
+		--interface="$PROVIDENCE_BRIDGE" \
+		--bind-interfaces \
+		--except-interface=lo \
+		--listen-address="$PROVIDENCE_GATEWAY" \
+		--port=0 \
+		--dhcp-range="$base.200,$base.250,12h" \
+		"${hosts[@]}" \
+		--dhcp-option=option:router,"$PROVIDENCE_GATEWAY" \
+		--dhcp-option=option:dns-server,"$PROVIDENCE_DNS" \
+		--dhcp-authoritative \
+		--pid-file="$state/dnsmasq.pid" \
+		--dhcp-leasefile="$state/dnsmasq.leases" \
+		--log-facility="$state/dnsmasq.log" \
+		--log-dhcp
+
+	log "dhcp serving $PROVIDENCE_SUBNET on $PROVIDENCE_BRIDGE"
+}
+
+stop_dhcp() {
+	local pidfile="$PROVIDENCE_STATE_ROOT/net/dnsmasq.pid"
+
+	if [ -f "$pidfile" ]; then
+		kill "$(cat "$pidfile")" 2> /dev/null || true
+		rm -f "$pidfile"
+		log "dhcp stopped"
+	fi
+}
+
+net_up() {
+	local uplink
+	uplink="$(resolve_uplink)"
+
+	require_cmd ip iproute2
+	require_cmd nft nftables
+	require_cmd dnsmasq dnsmasq
+
+	if ip link show "$PROVIDENCE_BRIDGE" > /dev/null 2>&1; then
+		log "$PROVIDENCE_BRIDGE already exists"
+	else
+		ip link add name "$PROVIDENCE_BRIDGE" type bridge
+		ip addr add "$PROVIDENCE_GATEWAY/$PROVIDENCE_PREFIX" dev "$PROVIDENCE_BRIDGE"
+		log "$PROVIDENCE_BRIDGE up at $PROVIDENCE_GATEWAY/$PROVIDENCE_PREFIX"
+	fi
+	ip link set "$PROVIDENCE_BRIDGE" up
+
+	sysctl -q -w net.ipv4.ip_forward=1
+
+	# delete-then-add rather than a partial update: a half-applied egress filter
+	# is worse than none, because it looks like it is working.
+	nft delete table inet providence 2> /dev/null || true
+	emit_ruleset "$uplink" | nft -f -
+	log "ruleset installed, uplink $uplink"
+
+	stop_dhcp
+	start_dhcp
+}
+
+net_down() {
+	stop_dhcp
+
+	nft delete table inet providence 2> /dev/null || true
+
+	if ip link show "$PROVIDENCE_BRIDGE" > /dev/null 2>&1; then
+		ip link delete "$PROVIDENCE_BRIDGE" type bridge
+		log "$PROVIDENCE_BRIDGE removed"
+	fi
+
+	log "ruleset removed"
+}
+
+# The tap is created here, ahead of QEMU, and handed to it by name. QEMU then
+# runs as PROVIDENCE_USER with no privileges of its own: it cannot create a tap,
+# and qemu-bridge-helper is not installed setuid on a stock Debian or Ubuntu, so
+# pre-creating is the only way to keep the emulator unprivileged.
+tap_add() {
+	local slot="$1" tap
+	tap="$(providence_tap "$slot")"
+
+	if ip link show "$tap" > /dev/null 2>&1; then
+		ip link delete "$tap" 2> /dev/null || true
+	fi
+
+	ip tuntap add dev "$tap" mode tap user "$PROVIDENCE_USER"
+	ip link set "$tap" master "$PROVIDENCE_BRIDGE"
+
+	# Guests must not see each other. br_netfilter is not loaded on a stock
+	# kernel, so bridged frames never reach nftables and no rule could express
+	# this; and loading it would change filtering for every other bridge on the
+	# host, docker's and libvirt's included. Port isolation confines the tap to
+	# the bridge's uplink and affects nothing outside this bridge.
+	bridge link set dev "$tap" isolated on
+
+	ip link set "$tap" up
+	echo "$tap"
+}
+
+tap_del() {
+	local slot="$1" tap
+	tap="$(providence_tap "$slot")"
+
+	ip link delete "$tap" 2> /dev/null || true
+}
+
+net_status() {
+	echo "bridge:"
+	ip -br addr show "$PROVIDENCE_BRIDGE" 2> /dev/null || echo "  $PROVIDENCE_BRIDGE is down"
+
+	echo
+	echo "taps:"
+	ip -br link show master "$PROVIDENCE_BRIDGE" 2> /dev/null | sed 's/^/  /' \
+		|| echo "  none"
+
+	echo
+	echo "dhcp:"
+	local pidfile="$PROVIDENCE_STATE_ROOT/net/dnsmasq.pid"
+	if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2> /dev/null; then
+		echo "  running as pid $(cat "$pidfile")"
+		sed 's/^/  lease /' "$PROVIDENCE_STATE_ROOT/net/dnsmasq.leases" 2> /dev/null || true
+	else
+		echo "  not running"
+	fi
+
+	echo
+	echo "ruleset:"
+	nft list table inet providence 2> /dev/null | sed 's/^/  /' \
+		|| echo "  not installed"
+}
+
+main() {
+	providence_load_config
+
+	local command="${1:-}"
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+
+	case "$command" in
+	up)
+		require_root "bringing the honeypot network up"
+		net_up
+		;;
+	down)
+		require_root "taking the honeypot network down"
+		net_down
+		;;
+	tap-add)
+		[ $# -eq 1 ] || die "tap-add needs a slot"
+		require_root "creating a tap"
+		tap_add "$1"
+		;;
+	tap-del)
+		[ $# -eq 1 ] || die "tap-del needs a slot"
+		require_root "removing a tap"
+		tap_del "$1"
+		;;
+	status)
+		net_status
+		;;
+	ruleset)
+		# Reviewable without root, and worth reviewing: this is where the
+		# containment rules either are or are not.
+		emit_ruleset "$(resolve_uplink)"
+		;;
+	-h | --help | help)
+		usage
+		;;
+	"")
+		usage >&2
+		exit 1
+		;;
+	*)
+		echo "unknown command '$command'" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+}
+
+main "$@"
