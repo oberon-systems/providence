@@ -6,10 +6,10 @@
   - [x] Write HCL2 script for Alpine Linux base image (`golden_image.qcow2`).
   - [x] Configure vulnerable SSH, Redis, and PostgreSQL instances.
   - [x] Verify automated image build pipeline.
-- [ ] **QEMU & OverlayFS Orchestration**
-  - [ ] Write overlay creation bash script (`qemu-img create -f qcow2 -b ...`).
-  - [ ] Implement QEMU launcher with port forwarding and `tcpdump` sniffer.
-  - [ ] Add timer-based VM hard rotation and cleanup logic.
+- [x] **QEMU & OverlayFS Orchestration**
+  - [x] Write overlay creation bash script (`qemu-img create -f qcow2 -b ...`).
+  - [x] Implement QEMU launcher with port forwarding and `tcpdump` sniffer.
+  - [x] Add timer-based VM hard rotation and cleanup logic.
 - [ ] **Artifact Extraction & Queue Pipeline**
   - [ ] Deploy Beanstalkd daemon on the host.
   - [ ] Write Python artifact extractor using `qemu-nbd` for offline inspection.
