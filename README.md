@@ -87,12 +87,11 @@ make cache down    # stop the stack, keeping the database
 ```
 
 `make cache` on its own lists these plus everything the vendored Makefile offers
-(`logs`, `ps`, `psql`, `restart`, `clean`). Three targets are ours rather than
-upstream's, because they manage the checkout itself:
+(`status`, `logs`, `ps`, `psql`, `restart`, `clean`). Three targets are ours
+rather than upstream's, because they manage the checkout itself:
 
 | Target | Effect |
 |---|---|
-| `make cache status` | Whether the stack runs, and whether anything uses it |
 | `make cache fetch` | Re-clone at the pinned `CONTEXT_VERSION` |
 | `make cache env` | Regenerate `.cache/env`, including a new password |
 | `make cache clean` | Delete `.cache` entirely, database included |
