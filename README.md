@@ -29,7 +29,9 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 
 * `iac/packer/` — VM image templates, see [iac/packer/README.md](iac/packer/README.md).
 * `iac/ansible/` — roles that deploy the pipeline onto a host.
-* `services/honeypot/`, `services/workers/`, `services/api/` — the Python services.
+* `services/honeypot/` — the running fleet: overlays, networking, capture and
+  rotation, see [services/honeypot/README.md](services/honeypot/README.md).
+* `services/workers/`, `services/api/` — the Python services.
 
 ## Development Environment Setup
 
@@ -38,6 +40,7 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 * Python 3.10+
 * `make`
 * KVM (`/dev/kvm` writable) and `qemu-system-x86_64`, to build and run VM images
+* `nftables`, `iproute2`, `dnsmasq` and `tcpdump`, to run the honeypot fleet
 * Docker with the Compose plugin, for the context cache
 
 Packer is not a prerequisite. It is pinned to one version, and `make` installs
@@ -60,6 +63,7 @@ Run `make` with no target at any point to list everything available.
 make shell         # subshell with the virtualenv and the pinned packer active
 make lint          # run every pre-commit hook over every file
 make packer        # VM image builds, see iac/packer/README.md
+make honeypot      # run the fleet, see services/honeypot/README.md
 make cache         # context cache for Claude Code, see below
 ```
 

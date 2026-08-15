@@ -64,8 +64,8 @@ An automated, event-driven framework for collecting, isolating, dynamically/stat
 {
   "job_id": "uuid-v4-string",
   "sample_hash": "sha256_hash_value",
-  "sample_path": "/var/spool/honeypot/samples/2026-08-13/sample.elf",
-  "pcap_path": "/var/spool/honeypot/pcaps/2026-08-13/session.pcap",
+  "sample_path": "/var/spool/providence/samples/2026-08-13/sample.elf",
+  "pcap_path": "/var/spool/providence/pcaps/2026-08-13/session.pcap",
   "timestamp": "2026-08-13T22:00:00Z",
   "source_metadata": {
     "node_id": "vps-node-01",
