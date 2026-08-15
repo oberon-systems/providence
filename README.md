@@ -95,7 +95,7 @@ upstream's, because they manage the checkout itself:
 | `make cache status` | Whether the stack runs, and whether anything uses it |
 | `make cache fetch` | Re-clone at the pinned `CONTEXT_VERSION` |
 | `make cache env` | Regenerate `.cache/env`, including a new password |
-| `make cache purge` | Delete `.cache` entirely, database included |
+| `make cache clean` | Delete `.cache` entirely, database included |
 
 ### Connecting Claude Code
 

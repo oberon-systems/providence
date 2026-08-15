@@ -77,7 +77,7 @@ help:  ## Show the current version and the available targets
 	@echo "      status    Show whether the cache runs and whether it is used"
 	@echo "      fetch     Clone $(CONTEXT_VERSION) into $(CONTEXT_DIR)"
 	@echo "      env       Regenerate $(CACHE_ENV) with a new password"
-	@echo "      purge     Remove $(CACHE) entirely, database included"
+	@echo "      clean     Remove $(CACHE) entirely, database included"
 	@if [ -f $(CONTEXT_DIR)/Makefile ]; then \
 		$(MAKE) --no-print-directory -C $(CONTEXT_DIR) help \
 			| sed 's/^\(.\)/      \1/'; \
@@ -113,20 +113,24 @@ packer: require-packer
 
 # The vendored repository owns build, up, down, index, psql and the rest, so
 # those are passed straight through: `make cache up`, `make cache build`.
-# Only status, fetch, env and purge are ours: they concern the checkout itself,
+# Only status, fetch, env and clean are ours: they concern the checkout itself,
 # or this repository's view of it.
 cache:
 	@case "$(firstword $(SUBARGS))" in \
-	purge) \
+	clean) \
+		test -n "$(FORCE)" || { \
+			echo "This removes $(CACHE) entirely: the database, the generated"; \
+			echo "env and the checkout. Everything is rebuilt by 'make cache up'."; \
+			read -r -p "Continue? [y/N] " reply; \
+			case "$$reply" in [yY]*) ;; *) echo "aborted"; exit 1 ;; esac; \
+		}; \
+		: 'Upstream clean stops the stack and empties the data directory from'; \
+		: 'inside the postgres service, which is the only place with rights to'; \
+		: 'its files. Once empty, the directory itself goes with a plain rm:'; \
+		: 'removing an entry needs write permission on $(CACHE), which is ours,'; \
+		: 'not ownership of the entry.'; \
 		test ! -d $(CONTEXT_DIR) || $(MAKE) --no-print-directory \
-			-C $(CONTEXT_DIR) down > /dev/null 2>&1 || true; \
-		: 'The database directory belongs to the postgres uid inside the'; \
-		: 'container, so the host user cannot delete it. Borrow root from a'; \
-		: 'throwaway container rather than reporting a purge that did not'; \
-		: 'happen and leaving the next fetch to fail on a password mismatch.'; \
-		test ! -d $(CACHE) || $(DOCKER) run --rm -v $(CURDIR)/$(CACHE):/target \
-			busybox sh -c 'rm -rf /target/..?* /target/.[!.]* /target/*' \
-			> /dev/null 2>&1 || true; \
+			-C $(CONTEXT_DIR) clean FORCE=1; \
 		rm -rf $(CACHE); \
 		test ! -e $(CACHE) || { \
 			echo "could not remove $(CACHE), is the stack still running?" >&2; \
@@ -149,9 +153,18 @@ cache:
 		$(MAKE) --no-print-directory -C $(CONTEXT_DIR) $(SUBARGS) ;; \
 	esac
 
+# git reports a missing tag as a missing *branch*, which sends people looking
+# for the wrong thing. Say which tag was asked for and where it was looked for.
 $(CONTEXT_DIR)/Makefile:
 	@mkdir -p $(CACHE)
-	git clone --depth 1 --branch $(CONTEXT_VERSION) $(CONTEXT_REPO) $(CONTEXT_DIR)
+	@git clone --depth 1 --branch $(CONTEXT_VERSION) \
+		$(CONTEXT_REPO) $(CONTEXT_DIR) 2>&1 || { \
+		echo; \
+		echo "could not check out $(CONTEXT_VERSION) from $(CONTEXT_REPO)." >&2; \
+		echo "the tag may not be pushed yet; 'git ls-remote --tags' lists what is." >&2; \
+		rm -rf $(CONTEXT_DIR); \
+		exit 1; \
+	}
 
 # Kept outside the checkout on purpose. `cache fetch` deletes the checkout to
 # honour a changed tag, and a generated password that vanished with it would
