@@ -33,7 +33,7 @@ export PACKER_PLUGIN_PATH := $(CURDIR)/$(TOOLS)/packer-plugins
 # to Claude Code over MCP. Vendored by tag into an ignored directory rather than
 # committed, so the pin is a one-line change here.
 CONTEXT_REPO ?= https://github.com/oberon-systems/claude-context-mcp
-CONTEXT_VERSION ?= v0.3.1
+CONTEXT_VERSION ?= v0.4.0
 CACHE := .cache
 CONTEXT_DIR := $(CACHE)/claude-context-mcp
 CACHE_ENV := $(CACHE)/env
