@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+#
+# Launch, supervise and tear down one honeypot guest.
+#
+# The lifecycle is split into three commands rather than one, because the three
+# phases need different privileges and systemd is built to give them exactly
+# that: prepare and teardown carry a '+' prefix in the unit and run as root,
+# while run is the unit's ExecStart and runs as PROVIDENCE_USER. QEMU therefore
+# never holds a privilege it could lose control of.
+#
+#   prepare   root: allocate the instance, cut the overlay, attach the tap,
+#             start the capture
+#   run       unprivileged: exec QEMU on what prepare laid out
+#   teardown  root: stop the capture, drop the tap, hand the evidence to the
+#             spool
+#
+# start and stop chain them together for use by hand.
+
+set -euo pipefail
+
+# Resolved relative to this file at runtime, which shellcheck cannot follow.
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/providence-common.sh"
+
+usage() {
+	cat <<-EOF
+		usage: ${0##*/} <command> <image>
+
+		  prepare <image>   Allocate the instance, overlay, tap and capture
+		  run <image>       Exec QEMU on the prepared instance
+		  teardown <image>  Stop the capture, drop the tap, spool the evidence
+		  start <image>     prepare, then run in the background
+		  stop <image>      Destroy the guest, then teardown
+		  status            Report every instance
+
+		prepare and teardown need root; run does not, and should not have it.
+	EOF
+}
+
+# Everything the later phases and the extractor need to know about an instance,
+# written once so nothing has to re-derive it from the fleet table later. It
+# travels with the overlay into the spool, which is what lets the extractor fill
+# in a job spec without consulting any live state.
+write_instance_env() {
+	local dir="$1" id="$2" image="$3" slot="$4" ip="$5" ports="$6"
+
+	cat > "$dir/instance.env" <<-EOF
+		PROVIDENCE_INSTANCE_ID=$id
+		PROVIDENCE_INSTANCE_IMAGE=$image
+		PROVIDENCE_INSTANCE_SLOT=$slot
+		PROVIDENCE_INSTANCE_IP=$ip
+		PROVIDENCE_INSTANCE_PORTS=$ports
+		PROVIDENCE_INSTANCE_MAC=$(providence_mac "$slot")
+		PROVIDENCE_INSTANCE_TAP=$(providence_tap "$slot")
+		PROVIDENCE_INSTANCE_NODE_ID=$PROVIDENCE_NODE_ID
+		PROVIDENCE_INSTANCE_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+	EOF
+}
+
+# -U writes each packet through as it arrives instead of filling a buffer first.
+# Guests are killed rather than shut down, so a buffered capture would lose
+# whatever was still held at the moment of the kill -- which is the tail of the
+# session, the most interesting part of it.
+#
+# The file has to be named *.pcap. The stock AppArmor profile for tcpdump grants
+# writes by filename suffix, and any other name is refused with a plain
+# permission error that looks nothing like a policy denial.
+start_capture() {
+	local dir="$1" tap="$2"
+
+	tcpdump --immediate-mode -U -s 0 \
+		-i "$tap" \
+		-w "$dir/session.pcap" \
+		-Z "$PROVIDENCE_USER" \
+		'not (udp and (port 67 or port 68))' \
+		> "$dir/tcpdump.log" 2>&1 &
+
+	echo $! > "$dir/tcpdump.pid"
+	log "capturing $tap into $dir/session.pcap"
+}
+
+# SIGTERM, then SIGKILL. tcpdump closes its savefile cleanly on TERM, so the
+# pcap is complete; only a process that ignored it gets killed outright.
+stop_capture() {
+	local dir="$1" pid
+
+	[ -f "$dir/tcpdump.pid" ] || return 0
+	pid="$(cat "$dir/tcpdump.pid")"
+
+	if kill -0 "$pid" 2> /dev/null; then
+		kill -TERM "$pid" 2> /dev/null || true
+		for _ in $(seq 20); do
+			kill -0 "$pid" 2> /dev/null || break
+			sleep 0.25
+		done
+		kill -KILL "$pid" 2> /dev/null || true
+	fi
+
+	rm -f "$dir/tcpdump.pid"
+}
+
+vm_prepare() {
+	local image="$1" slot ip ports id dir tap
+
+	providence_check_image "$image"
+	providence_lock "$image"
+
+	if providence_current_instance "$image" > /dev/null 2>&1; then
+		die "$image already has a live instance, stop it first"
+	fi
+
+	read -r slot _ ip ports <<< "$(providence_fleet_line "$image")"
+
+	id="$(providence_instance_id "$image")"
+	dir="$(providence_run_dir "$id")"
+	mkdir -p "$dir"
+
+	"$PROVIDENCE_SHARE/bin/providence-overlay" create "$image" "$dir/overlay.qcow2"
+	write_instance_env "$dir" "$id" "$image" "$slot" "$ip" "$ports"
+
+	tap="$("$PROVIDENCE_SHARE/bin/providence-net" tap-add "$slot")"
+
+	start_capture "$dir" "$tap"
+
+	# QEMU runs as PROVIDENCE_USER and must be able to write the overlay and
+	# bind the QMP socket. tcpdump already dropped to the same account.
+	chown -R "$PROVIDENCE_USER" "$dir"
+
+	log "$id prepared on $tap"
+}
+
+vm_run() {
+	local image="$1" dir id
+
+	providence_check_image "$image"
+	id="$(providence_current_instance "$image")" \
+		|| die "no prepared instance for $image, run 'prepare' first"
+	dir="$(providence_run_dir "$id")"
+
+	# shellcheck source=/dev/null
+	. "$dir/instance.env"
+
+	# cache=writethrough is the choice this whole design rests on: a guest write
+	# reaches the overlay before it is acknowledged, so killing the VM outright
+	# loses nothing and a dropped payload is on disk the instant it is written.
+	# writeback would hold exactly the most interesting writes in host page
+	# cache. These guests run one idle service, so the cost is not measurable.
+	#
+	# -no-reboot turns a guest that reboots to persist into a dead VM, which
+	# rotation treats as an early rotation, rather than letting it quietly reset
+	# the state we are trying to observe.
+	#
+	# -display none rather than -nographic: -nographic remaps the serial port to
+	# stdio and would fight -serial file, which is collecting the console as
+	# evidence.
+	exec qemu-system-x86_64 \
+		-name "providence-$id" \
+		-machine q35,accel=kvm \
+		-cpu host \
+		-m "$PROVIDENCE_VM_MEMORY" \
+		-smp "$PROVIDENCE_VM_CPUS" \
+		-drive file="$dir/overlay.qcow2",if=virtio,format=qcow2,cache=writethrough \
+		-netdev tap,id=net0,ifname="$PROVIDENCE_INSTANCE_TAP",script=no,downscript=no \
+		-device virtio-net-pci,netdev=net0,mac="$PROVIDENCE_INSTANCE_MAC" \
+		-qmp "unix:$dir/qmp.sock,server=on,wait=off" \
+		-pidfile "$dir/qemu.pid" \
+		-serial "file:$dir/console.log" \
+		-display none \
+		-no-reboot
+}
+
+# Hand the evidence to the spool and leave nothing of the instance behind. Never
+# deletes: an overlay that was never extracted is the only copy of whatever that
+# guest collected.
+vm_teardown() {
+	local image="$1" id dir slot dest
+
+	providence_check_image "$image"
+	providence_lock "$image"
+
+	id="$(providence_current_instance "$image")" || {
+		log "no instance for $image, nothing to tear down"
+		return 0
+	}
+	dir="$(providence_run_dir "$id")"
+
+	stop_capture "$dir"
+
+	read -r slot _ _ _ <<< "$(providence_fleet_line "$image")"
+	"$PROVIDENCE_SHARE/bin/providence-net" tap-del "$slot"
+
+	dest="$PROVIDENCE_SPOOL_ROOT/pending/$id"
+	mkdir -p "$PROVIDENCE_SPOOL_ROOT/pending"
+
+	# A rename is atomic within a filesystem and a copy across one, and a copy
+	# interrupted halfway leaves the extractor a truncated overlay that looks
+	# whole. Refuse rather than risk it.
+	if [ "$(stat -f -c %i "$dir")" != "$(stat -f -c %i "$PROVIDENCE_SPOOL_ROOT")" ]; then
+		die "$PROVIDENCE_STATE_ROOT and $PROVIDENCE_SPOOL_ROOT are on different filesystems, the handoff would not be atomic"
+	fi
+
+	mv "$dir" "$dest"
+	log "$id handed off to $dest"
+}
+
+vm_start() {
+	local image="$1"
+
+	vm_prepare "$image"
+	setsid "$0" run "$image" &
+	log "$image running as pid $!"
+}
+
+# QEMU exits on SIGTERM at its own level, flushing the image without telling the
+# guest anything. That is deliberately what we want: an ACPI powerdown would
+# hand the guest a shutdown hook, which is exactly where anti-forensic cleanup
+# runs, and we would rather freeze the disk mid-crime. systemd's default
+# KillSignal is already SIGTERM, so the unit needs no ExecStop at all -- and a
+# unit that "helpfully" adds an ACPI powerdown would silently defeat this.
+vm_stop() {
+	local image="$1" id dir pid
+
+	providence_check_image "$image"
+
+	if ! id="$(providence_current_instance "$image")"; then
+		log "no instance for $image"
+		return 0
+	fi
+	dir="$(providence_run_dir "$id")"
+
+	if [ -f "$dir/qemu.pid" ]; then
+		pid="$(cat "$dir/qemu.pid")"
+		kill -TERM "$pid" 2> /dev/null || true
+		for _ in $(seq 40); do
+			kill -0 "$pid" 2> /dev/null || break
+			sleep 0.25
+		done
+		kill -KILL "$pid" 2> /dev/null || true
+		log "$id destroyed"
+	fi
+
+	vm_teardown "$image"
+}
+
+vm_status() {
+	local dir id state pid
+
+	shopt -s nullglob
+	for dir in "$PROVIDENCE_STATE_ROOT/run/"*/; do
+		id="$(basename "$dir")"
+		state="prepared"
+		if [ -f "$dir/qemu.pid" ]; then
+			pid="$(cat "$dir/qemu.pid")"
+			if kill -0 "$pid" 2> /dev/null; then
+				state="running pid $pid"
+			else
+				state="dead"
+			fi
+		fi
+		printf '  %-40s %s\n' "$id" "$state"
+	done
+	shopt -u nullglob
+
+	echo
+	echo "spooled, awaiting extraction:"
+	shopt -s nullglob
+	for dir in "$PROVIDENCE_SPOOL_ROOT/pending/"*/; do
+		printf '  %s\n' "$(basename "$dir")"
+	done
+	shopt -u nullglob
+}
+
+main() {
+	providence_load_config
+
+	local command="${1:-}"
+	if [ $# -gt 0 ]; then
+		shift
+	fi
+
+	case "$command" in
+	prepare)
+		[ $# -eq 1 ] || die "prepare needs an image"
+		require_root "preparing an instance"
+		vm_prepare "$1"
+		;;
+	run)
+		[ $# -eq 1 ] || die "run needs an image"
+		vm_run "$1"
+		;;
+	teardown)
+		[ $# -eq 1 ] || die "teardown needs an image"
+		require_root "tearing an instance down"
+		vm_teardown "$1"
+		;;
+	start)
+		[ $# -eq 1 ] || die "start needs an image"
+		require_root "starting a guest"
+		vm_start "$1"
+		;;
+	stop)
+		[ $# -eq 1 ] || die "stop needs an image"
+		require_root "stopping a guest"
+		vm_stop "$1"
+		;;
+	status)
+		echo "instances:"
+		vm_status
+		;;
+	-h | --help | help)
+		usage
+		;;
+	"")
+		usage >&2
+		exit 1
+		;;
+	*)
+		echo "unknown command '$command'" >&2
+		usage >&2
+		exit 1
+		;;
+	esac
+}
+
+main "$@"
