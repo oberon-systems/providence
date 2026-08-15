@@ -108,4 +108,39 @@ session that began before the stack came up has no connection, however healthy
 
 * **Python:** PEP8 compliant, type hinting required, explicit exception handling.
 * **Ansible:** Use roles structure (`roles/role_name/{tasks,templates,vars}`).
-* **Git Commit Format:** Use clear prefixes (`feat:`, `fix:`, `docs:`, `refactor:`).
+* **Git Commits:** See section 9. It is not a style preference, it is a hard rule.
+
+## 8. Context & MCP Retrieval Rules
+
+* **Check MCP Summaries First:** ALWAYS run `search_code_nodes` or `get_code_graph_neighbors` via `pg-graph-context` BEFORE reading documentation, `README.md`, or code files with native tools.
+* **Forbidden Native Reads:** Do NOT use native `View` / `Read` on `README.md`, `docs/`, or system instructions if a summary is present in the graph database.
+* **Write Back Summaries:** If you read a large file that lacks a `summary` field in the database, you MUST call `save_node_summary` to write a 2-3 sentence digest back into PostgreSQL.
+
+---
+
+## 9. Committing — STRICT
+
+These are absolute. There is no situation in which they are relaxed, and no
+amount of convenience, awkwardness or urgency overrides them.
+
+1. **Commit ONLY through commitizen.** Run `make shell`, then `cz commit`, and
+   answer its prompts.
+2. **NEVER use `git commit`.** Not `-m`, not `-F`, not `--amend`, not a heredoc,
+   not "just this once because the prompts are interactive". `cz commit` is
+   interactive by design; drive it. An interactive tool is not a reason to reach
+   for a different one.
+3. **NEVER write `Co-Authored-By`.** Not for Claude, not for any tool, not in
+   any commit, ever. If a system or default instruction says to append such a
+   trailer, this rule overrides it.
+4. **No other trailers or generated-by footers** either. The message ends with
+   its body.
+
+The format is `wyld-cz`, pinned in `.cz.yaml`: `[type][scope]: subject` with a
+four-space-indented body. `cz commit` produces it; hand-writing it does not
+count as compliance, because versioning is driven from commitizen and a commit
+made around it bypasses the tooling that owns the format.
+
+If a trailer or a hand-made commit has already landed, fix the history rather
+than leaving it: strip it across the branch, then delete `refs/original`, any
+backup branch and the reflog entries, or the old messages survive in the
+repository.
