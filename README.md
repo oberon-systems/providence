@@ -29,6 +29,7 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 
 * `iac/packer/` — VM image templates, see [iac/packer/README.md](iac/packer/README.md).
 * `iac/ansible/` — roles that deploy the pipeline onto a host.
+* `iac/cache/` — compose overlay for the context cache.
 * `services/honeypot/`, `services/workers/`, `services/api/` — the Python services.
 
 ## Development Environment Setup
@@ -38,6 +39,7 @@ Providence follows a modular, microservices-based approach decoupled via Beansta
 * Python 3.10+
 * `make`
 * KVM (`/dev/kvm` writable) and `qemu-system-x86_64`, to build and run VM images
+* Docker with the Compose plugin, for the context cache
 
 Packer is not a prerequisite. It is pinned to one version, and `make` installs
 that version into `.tools/` when the system one differs, so every machine lints
@@ -59,12 +61,63 @@ Run `make` with no target at any point to list everything available.
 make shell         # subshell with the virtualenv and the pinned packer active
 make lint          # run every pre-commit hook over every file
 make packer        # VM image builds, see iac/packer/README.md
+make cache         # context cache for Claude Code, see below
 ```
 
 `make shell` is the intended way to work: it activates the virtualenv, shows the
 project name in the prompt, and puts the pinned packer ahead of any system
 install. That last part matters, because the git pre-commit hook does not go
 through `make lint` and would otherwise use whatever packer is on `PATH`.
+
+## Context Cache
+
+[claude-context-mcp](https://github.com/oberon-systems/claude-context-mcp) indexes
+this repository into a graph of files and imports and serves it to Claude Code
+over MCP. It runs as a small Docker stack: PostgreSQL with `pgvector`, a one-shot
+indexer, and an MCP server on port 3000.
+
+It is not vendored into the repository. `make init` clones the pinned tag into
+`.cache/`, which git ignores, so updating it is a one-line change to
+`CONTEXT_VERSION` in the `Makefile` followed by `make cache fetch`.
+
+```bash
+make cache build   # build the indexer and MCP server images
+make cache up      # start postgres and the MCP server
+make cache index   # index this repository into the graph
+make cache down    # stop the stack, keeping the database
+```
+
+`make cache` on its own lists these plus everything the vendored Makefile offers
+(`logs`, `ps`, `psql`, `restart`, `clean`). Three targets are ours rather than
+upstream's, because they manage the checkout itself:
+
+| Target | Effect |
+|---|---|
+| `make cache fetch` | Re-clone at the pinned `CONTEXT_VERSION` |
+| `make cache env` | Regenerate `.cache/env`, including a new password |
+| `make cache purge` | Delete `.cache` entirely, database included |
+
+Claude Code picks the server up automatically: `.mcp.json` in the repository root
+points at `http://localhost:3000/sse`. It is tracked rather than generated, so
+changing `MCP_PORT` in `.cache/env` means editing that file to match.
+
+### Configuration
+
+`.cache/env` is generated on `make init` from the upstream `.env.example`, so any
+setting upstream adds is inherited. Three values are overridden for this project:
+`PROJECT_PATH` points at the repository root, `DATA_DIR` puts the database in
+`.cache/pgdata`, and `POSTGRES_PASSWORD` is randomly generated.
+
+The password is why `.cache/env` sits beside the checkout instead of inside it:
+`make cache fetch` deletes the checkout to honour a changed tag, and a password
+that disappeared with it would leave the surviving database unreachable. Running
+`make cache env` deliberately issues a new one, which then needs
+`make cache purge` for the database to be rebuilt around it.
+
+`iac/cache/compose.override.yaml` masks `.cache` and `.tools` inside the
+indexer's view of the project. The indexer prunes a hardcoded list of directory
+names that does not include either, and `.cache` is where its own checkout lives,
+so without the overlay it indexes itself instead of this repository.
 
 ### Committing Changes
 
