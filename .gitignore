@@ -58,5 +58,6 @@ pcaps/
 tmp/
 .pytest_cache/
 .ruff_cache/
+.ansible/
 .ansible-lint/
 .pre-commit
