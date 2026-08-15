@@ -33,17 +33,11 @@ export PACKER_PLUGIN_PATH := $(CURDIR)/$(TOOLS)/packer-plugins
 # to Claude Code over MCP. Vendored by tag into an ignored directory rather than
 # committed, so the pin is a one-line change here.
 CONTEXT_REPO ?= https://github.com/oberon-systems/claude-context-mcp
-CONTEXT_VERSION ?= v0.1.0
+CONTEXT_VERSION ?= v0.2.0
 CACHE := .cache
 CONTEXT_DIR := $(CACHE)/claude-context-mcp
 CACHE_ENV := $(CACHE)/env
-CACHE_OVERRIDE := $(CURDIR)/cachectl/compose.override.yaml
 DOCKER ?= docker
-
-# Layered onto the upstream compose file for every delegated call. Compose reads
-# this list from the environment, which is the only seam the vendored Makefile
-# leaves for adding a file to its own `docker compose` invocations.
-CACHE_COMPOSE_FILE := docker-compose.yaml:$(CACHE_OVERRIDE)
 
 # Process substitution in the shell target needs bash, not sh.
 SHELL := /bin/bash
@@ -121,7 +115,20 @@ packer: require-packer
 cache:
 	@case "$(firstword $(SUBARGS))" in \
 	purge) \
+		test ! -d $(CONTEXT_DIR) || $(MAKE) --no-print-directory \
+			-C $(CONTEXT_DIR) down > /dev/null 2>&1 || true; \
+		: 'The database directory belongs to the postgres uid inside the'; \
+		: 'container, so the host user cannot delete it. Borrow root from a'; \
+		: 'throwaway container rather than reporting a purge that did not'; \
+		: 'happen and leaving the next fetch to fail on a password mismatch.'; \
+		test ! -d $(CACHE) || $(DOCKER) run --rm -v $(CURDIR)/$(CACHE):/target \
+			busybox sh -c 'rm -rf /target/..?* /target/.[!.]* /target/*' \
+			> /dev/null 2>&1 || true; \
 		rm -rf $(CACHE); \
+		test ! -e $(CACHE) || { \
+			echo "could not remove $(CACHE), is the stack still running?" >&2; \
+			exit 1; \
+		}; \
 		echo "removed $(CACHE)" ;; \
 	fetch) \
 		rm -rf $(CONTEXT_DIR); \
@@ -134,8 +141,7 @@ cache:
 		$(MAKE) --no-print-directory require-docker; \
 		test -e $(CONTEXT_DIR)/.env \
 			|| $(MAKE) --no-print-directory $(CONTEXT_DIR)/.env; \
-		COMPOSE_FILE='$(CACHE_COMPOSE_FILE)' \
-			$(MAKE) --no-print-directory -C $(CONTEXT_DIR) $(SUBARGS) ;; \
+		$(MAKE) --no-print-directory -C $(CONTEXT_DIR) $(SUBARGS) ;; \
 	esac
 
 $(CONTEXT_DIR)/Makefile:
