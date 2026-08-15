@@ -203,11 +203,27 @@ vm_teardown() {
 	log "$id handed off to $dest"
 }
 
+# Drops to PROVIDENCE_USER for the run phase, which is what the unit does with
+# User=. Without it the by-hand path would run QEMU as root and a permission
+# problem that breaks the systemd path would never show up in development.
+#
+# The settings are handed across explicitly rather than trusted to survive the
+# privilege change, for the same reason the Makefile spells them out across
+# sudo: what a tool does to the environment is its business, not something to
+# depend on.
 vm_start() {
 	local image="$1"
 
 	vm_prepare "$image"
-	setsid "$0" run "$image" &
+
+	setsid runuser -u "$PROVIDENCE_USER" -- env \
+		PROVIDENCE_CONFIG="${PROVIDENCE_CONFIG:-}" \
+		PROVIDENCE_IMAGE_ROOT="$PROVIDENCE_IMAGE_ROOT" \
+		PROVIDENCE_STATE_ROOT="$PROVIDENCE_STATE_ROOT" \
+		PROVIDENCE_SPOOL_ROOT="$PROVIDENCE_SPOOL_ROOT" \
+		PROVIDENCE_USER="$PROVIDENCE_USER" \
+		"$0" run "$image" &
+
 	log "$image running as pid $!"
 }
 
