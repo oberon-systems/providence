@@ -23,14 +23,33 @@ All targets are reached from the repo root through the `honeypot` subdivision:
 ```bash
 make honeypot                  # list the fleet and the targets
 make honeypot net-up           # bridge, DHCP and the ruleset
+make honeypot net-down         # remove all of it
+make honeypot net-status       # bridge, taps, leases and rule counters
 make honeypot ruleset          # print the ruleset without applying it
 make honeypot start-redis      # start one guest
+make honeypot stop-redis       # destroy it and spool its evidence
+make honeypot rotate-redis     # destroy it, spool, and start fresh
+make honeypot start-all        # the whole fleet
+make honeypot stop-all
+make honeypot rotate-all
 make honeypot status           # every instance, live and spooled
-make honeypot rotate-redis     # destroy it, spool the evidence, start fresh
-make honeypot stop-redis       # destroy it and stop there
+make honeypot space            # free space against the collection floor
 make honeypot prune            # apply the retention policy
-make honeypot net-down         # remove the network
+make honeypot install          # scripts, config and units onto the system
+make honeypot uninstall
+make honeypot clean            # remove the development state under var/
 ```
+
+The scripts under `bin/` are the real interface and can be called directly,
+which is what the units do and what is worth reaching for when debugging. Each
+takes a subcommand and explains itself with `--help`:
+
+| | |
+|---|---|
+| `providence-net` | `up`, `down`, `status`, `ruleset`, `tap-add`, `tap-del` |
+| `providence-overlay` | `create`, `verify`, `seal` |
+| `providence-vm` | `prepare`, `run`, `teardown`, `start`, `stop`, `status` |
+| `providence-rotate` | `rotate`, `rotate-all`, `prune`, `space` |
 
 This Makefile is the development path. It runs the fleet out of the checkout as
 the invoking user, with state under `var/`, and it never reads
@@ -39,6 +58,90 @@ units instead and drives them with `systemctl`; see below.
 
 Most targets call `sudo`, because creating a tap and loading a ruleset need
 root. `make honeypot SUDO= ...` turns that off.
+
+## Where everything goes
+
+A live instance owns a directory under the state root, and that same directory
+is what rotation renames into the spool. Nothing is copied and nothing is
+rebuilt on the way, which is why the handoff is atomic and why the extractor
+finds the evidence laid out exactly as the running guest left it.
+
+```text
+/var/lib/providence/
+    run/<instance-id>/
+        overlay.qcow2      everything the guest writes
+        session.pcap       everything crossing its tap
+        console.log        the serial console
+        instance.env       image, slot, address, MAC, tap, node id, start time
+        qemu.pid           the emulator
+        tcpdump.pid        the capture
+        qmp.sock           QEMU's control socket, for poking at a live guest
+        tcpdump.log        why the capture died, when it does
+    lock/<image>.lock      flock target, one per image
+    net/
+        dnsmasq.pid
+        dnsmasq.leases     which guest holds which address
+        dnsmasq.log        --log-dhcp output
+
+/var/spool/providence/
+    pending/<instance-id>/ retired, awaiting extraction
+    done/<instance-id>/    extracted; the retention pass deletes from here only
+```
+
+Golden images are read, never written, from `/var/lib/providence/images/<image>/`
+and located by glob rather than by name.
+
+Under `make honeypot` all of this moves into the checkout, where git already
+ignores it:
+
+| | |
+|---|---|
+| Images | `build/` — where `make packer build-all` puts them |
+| State | `var/lib/` |
+| Spool | `var/spool/` |
+| Config | none; `/etc/providence/honeypot.conf` is deliberately not read |
+
+Keep the state root and the spool root on one filesystem. The handoff is a
+rename, which is atomic within a filesystem and a copy across one, and the
+script refuses rather than risking a truncated overlay that looks whole.
+
+## Configuration
+
+`etc/honeypot.conf` is shell, sourced by every script. It uses the
+`: "${NAME:=value}"` form throughout, so precedence falls out with no logic to
+enforce it: environment, then `/etc/providence/honeypot.conf`, then the shipped
+defaults, each filling only what is still unset.
+
+| | |
+|---|---|
+| `PROVIDENCE_IMAGE_ROOT` | where the golden images live |
+| `PROVIDENCE_STATE_ROOT` | live instances, locks, DHCP state |
+| `PROVIDENCE_SPOOL_ROOT` | handoff to the extractor |
+| `PROVIDENCE_USER` | account the guests and captures run as |
+| `PROVIDENCE_NODE_ID` | identifies this collector in the job spec |
+| `PROVIDENCE_BRIDGE` | bridge name, default `hpbr0` |
+| `PROVIDENCE_SUBNET` | default `10.66.0.0/24` |
+| `PROVIDENCE_GATEWAY` | default `10.66.0.1` |
+| `PROVIDENCE_PREFIX` | netmask length for the gateway address, default `24` |
+| `PROVIDENCE_UPLINK` | empty autodetects from the default route |
+| `PROVIDENCE_DNS` | resolver handed to guests, never the host |
+| `PROVIDENCE_ROTATE_INTERVAL` | guest lifetime, default `4h` |
+| `PROVIDENCE_ROTATE_JITTER` | spread on top of it, default `20m` |
+| `PROVIDENCE_RETENTION_DAYS` | how long `done/` is kept |
+| `PROVIDENCE_MIN_FREE_MB` | collection stops below this |
+| `PROVIDENCE_VM_MEMORY` | per-guest RAM in MB |
+| `PROVIDENCE_VM_CPUS` | per-guest CPUs |
+| `PROVIDENCE_FLEET` | the fleet table: slot, image, address, port forwards |
+
+One setting is not in the file, because it decides which file is read:
+`PROVIDENCE_CONFIG` points at the site config and defaults to
+`/etc/providence/honeypot.conf`. `make honeypot` sets it to `/dev/null`, so a
+development run can never pick up a deployment config that happens to be
+installed on the same machine.
+
+Pin `PROVIDENCE_UPLINK` on any host with more than one route. Autodetection
+takes the default route, which is right on a single-homed collector and a guess
+anywhere else.
 
 ## How a guest lives
 
@@ -211,18 +314,16 @@ is the only way in and the serial console is the only way to debug.
 ## The spool contract
 
 This is the interface the artifact extractor depends on, and the reason the
-handoff is careful.
+handoff is careful. The layout is above; what follows is what may be relied on.
 
-```text
-/var/spool/providence/pending/<instance-id>/
-    overlay.qcow2     everything the guest wrote
-    session.pcap      everything that crossed its tap
-    console.log       the serial console
-    instance.env      image, slot, address, MAC, tap, node id, start time
-```
+A retired instance directory is exactly the directory the guest ran in,
+renamed. An instance id is `<image>-<UTC>-<random>`, so the spool sorts
+chronologically by eye and two rotations in the same second stay apart.
 
-An instance id is `<image>-<UTC>-<random>`, so the spool sorts chronologically
-by eye and two rotations in the same second stay apart.
+The four files an extractor should expect are `overlay.qcow2`, `session.pcap`,
+`console.log` and `instance.env`. The pidfiles and the QMP socket are also
+carried across, since nothing filters them out on the way; they are meaningless
+once the guest is gone and are not part of the contract.
 
 `instance.env` travels with the evidence precisely so the extractor can fill in
 a job spec without consulting any live state — by the time it looks, the guest,
@@ -234,10 +335,6 @@ pending means the extractor is not keeping up, which is a fault to report rather
 than evidence to discard. Collection stops entirely below the free-space floor,
 because a honeypot that fills the disk takes the host down and loses the
 overlays it already has.
-
-The handoff is a rename, which is atomic within a filesystem and a copy across
-one. Keep the state root and the spool root on the same filesystem; the script
-refuses rather than risking a truncated overlay that looks whole.
 
 ## Running under systemd
 
